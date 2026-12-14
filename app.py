@@ -3094,8 +3094,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
             )
 
 
-@st.fragment
-def renderizar_estudio_grafico() -> None:
 def renderizar_grafico_largura_personalizada(fig: go.Figure, largura_px: int) -> None:
     """Renderiza gráfico Plotly com largura fixa real, scroll horizontal superior/inferior, arraste lateral e scroll vertical livre."""
     alt_fig = int(getattr(fig.layout, "height", None) or 520)
@@ -3243,6 +3241,10 @@ def renderizar_grafico_largura_personalizada(fig: go.Figure, largura_px: int) ->
     </html>
     """
     components.html(html_plot, height=alt_fig + 42)
+
+
+@st.fragment
+def renderizar_estudio_grafico() -> None:
 
 
     est = st.session_state.get("estudio_atual")
