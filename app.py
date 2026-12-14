@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import time
 import uuid
@@ -193,6 +194,12 @@ st.markdown(CSS_GLOBAL, unsafe_allow_html=True)
 # 2. SUPABASE CLIENT, PKCE STORE, PERSISTÊNCIA DE SESSÃO (COOKIES) E AUTH
 # ==============================================================================
 COOKIE_AUTH_NAME = "cg_sb_rt"
+_AUTH_COMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cg_auth_bridge")
+_cg_auth_storage_comp = (
+    components.declare_component("cg_auth_storage", path=_AUTH_COMP_DIR)
+    if os.path.isdir(_AUTH_COMP_DIR)
+    else None
+)
 
 
 class MemoriaAuthStorage:
@@ -213,9 +220,10 @@ class MemoriaAuthStorage:
 
 @st.cache_resource
 def obter_infra_supabase() -> Dict[str, Any]:
-    """Mantém configuração e store PKCE em cache de recurso sem vazar sessões."""
+    """Mantém store PKCE e sessões em cache de recurso sem vazar entre usuários."""
     return {
-        "pkce_store": {},  # sid -> (storage_dict, timestamp)
+        "pkce_store": {},      # sid -> (storage_dict, timestamp)
+        "sessions_store": {},  # auth_sid -> dados da sessão
     }
 
 
@@ -281,12 +289,74 @@ def ler_cookie_auth() -> Optional[str]:
     return None
 
 
+def registrar_sessao_ativa(
+    usr: Any,
+    sess: Any,
+    client: Any,
+    auth_sid: Optional[str] = None,
+    recarregar_projetos: bool = False,
+) -> str:
+    sid = str(auth_sid or uuid.uuid4().hex)
+    exp_at = float(getattr(sess, "expires_at", 0) or (time.time() + 3500))
+    email_str = str(getattr(usr, "email", None) or "Usuário")
+    usr_id = str(usr.id)
+
+    infra = obter_infra_supabase()
+    sessions_store = infra.setdefault("sessions_store", {})
+    agora = time.time()
+    if len(sessions_store) > 500:
+        antigos = [k for k, v in sessions_store.items() if agora - float(v.get("updated_at", 0)) > 2592000]
+        for k in antigos:
+            sessions_store.pop(k, None)
+
+    sessions_store[sid] = {
+        "id": usr_id,
+        "email": email_str,
+        "access_token": sess.access_token,
+        "refresh_token": sess.refresh_token,
+        "expires_at": exp_at,
+        "updated_at": agora,
+    }
+
+    st.session_state["auth_user"] = {
+        "id": usr_id,
+        "email": email_str,
+        "access_token": sess.access_token,
+        "refresh_token": sess.refresh_token,
+        "expires_at": exp_at,
+        "auth_sid": sid,
+        "modo_local": False,
+    }
+    st.session_state["_sb_session_client"] = client
+    st.session_state["_just_logged_out"] = False
+    st.session_state["_ls_auth_checked"] = True
+    if recarregar_projetos:
+        st.session_state["projetos_carregados_flag"] = False
+    st.session_state["_cookie_sync_op"] = ("set", sess.refresh_token, sid)
+    return sid
+
+
 def sincronizar_cookie_browser_js() -> None:
-    """Grava ou limpa o cookie de sessão no navegador para persistir após F5."""
+    """Grava ou limpa a sessão no localStorage (componente bidirecional) e cookie."""
     op = st.session_state.pop("_cookie_sync_op", None)
     if not op:
         return
-    acao, valor = op
+    acao = op[0]
+    valor = op[1] if len(op) > 1 else ""
+    sid = op[2] if len(op) > 2 else ""
+    seq = st.session_state.get("_auth_sync_seq", 1) + 1
+    st.session_state["_auth_sync_seq"] = seq
+
+    if _cg_auth_storage_comp is not None:
+        _cg_auth_storage_comp(
+            op="set" if (acao == "set" and valor) else "clear",
+            rt=str(valor or ""),
+            sid=str(sid or ""),
+            seq=seq,
+            key="cg_auth_sync_writer",
+        )
+        return
+
     val_json = json.dumps(str(valor or ""))
     nome_json = json.dumps(COOKIE_AUTH_NAME)
     if acao == "set" and valor:
@@ -317,36 +387,116 @@ def sincronizar_cookie_browser_js() -> None:
     components.html(js, height=0)
 
 
-def restaurar_sessao_por_cookie() -> None:
+def _erro_token_invalido(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        termo in msg
+        for termo in (
+            "invalid",
+            "expired",
+            "already used",
+            "not found",
+            "revoked",
+            "refresh token",
+            "bad_jwt",
+            "400",
+            "401",
+        )
+    )
+
+
+def restaurar_sessao_persistente() -> bool:
+    """Restaura sessão por cookie ou localStorage. Retorna True se aguarda resposta do browser."""
     if st.session_state.get("auth_user") or st.session_state.get("_just_logged_out"):
-        return
-    rt = ler_cookie_auth()
-    if not rt:
-        return
+        return False
+
     url, key, _ = ler_secrets_supabase()
     if not url or not key or not SUPABASE_DISPONIVEL:
-        return
+        return False
 
-    try:
-        client = criar_cliente_supabase_sessao(url, key)
-        resp = client.auth.refresh_session(rt)
-        sess = getattr(resp, "session", None)
-        usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
-        if sess and usr:
+    rt_cookie = ler_cookie_auth()
+    if rt_cookie:
+        try:
+            client = criar_cliente_supabase_sessao(url, key)
+            resp = client.auth.refresh_session(rt_cookie)
+            sess = getattr(resp, "session", None)
+            usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
+            if sess and usr:
+                registrar_sessao_ativa(usr, sess, client, recarregar_projetos=True)
+                return False
+        except Exception:
+            pass
+
+    if st.session_state.get("_ls_auth_checked") or _cg_auth_storage_comp is None:
+        return False
+
+    res_ls = _cg_auth_storage_comp(op="read", rt="", sid="", seq=1, key="cg_auth_read_bridge")
+    if res_ls is None:
+        col_e, col_c, col_d = st.columns([1, 1.5, 1])
+        with col_c:
+            st.markdown(
+                '<div class="cg-header-card" style="text-align:center;">'
+                '<h2 style="margin:0; font-size:1.35rem;">📊 Estúdio de Gráficos IA</h2>'
+                '<p style="color:#94A3B8; margin-top:8px; margin-bottom:0;">🔄 Restaurando sua sessão...</p>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            if st.button("Ir para tela de login", use_container_width=True, key="btn_pular_restore_ls"):
+                st.session_state["_ls_auth_checked"] = True
+                st.rerun()
+        return True
+
+    st.session_state["_ls_auth_checked"] = True
+    if not isinstance(res_ls, dict) or not res_ls.get("found"):
+        return False
+
+    rt_ls = str(res_ls.get("rt") or "").strip()
+    sid_ls = str(res_ls.get("sid") or "").strip()
+
+    infra = obter_infra_supabase()
+    sessions_store = infra.get("sessions_store") or {}
+    reg_mem = sessions_store.get(sid_ls) if sid_ls else None
+    if reg_mem and reg_mem.get("access_token") and reg_mem.get("refresh_token"):
+        exp_at = float(reg_mem.get("expires_at") or 0)
+        if exp_at - time.time() > 180:
+            client = criar_cliente_supabase_sessao(
+                url,
+                key,
+                access_token=reg_mem["access_token"],
+                refresh_token=reg_mem["refresh_token"],
+            )
             st.session_state["auth_user"] = {
-                "id": str(usr.id),
-                "email": str(usr.email or "Usuário"),
-                "access_token": sess.access_token,
-                "refresh_token": sess.refresh_token,
+                "id": reg_mem["id"],
+                "email": reg_mem["email"],
+                "access_token": reg_mem["access_token"],
+                "refresh_token": reg_mem["refresh_token"],
+                "expires_at": exp_at,
+                "auth_sid": sid_ls,
                 "modo_local": False,
             }
             st.session_state["_sb_session_client"] = client
             st.session_state["projetos_carregados_flag"] = False
-            st.session_state["_cookie_sync_op"] = ("set", sess.refresh_token)
-        else:
-            st.session_state["_cookie_sync_op"] = ("clear", "")
-    except Exception:
-        st.session_state["_cookie_sync_op"] = ("clear", "")
+            st.session_state["_just_logged_out"] = False
+            return False
+        rt_ls = str(reg_mem.get("refresh_token") or rt_ls)
+
+    if rt_ls:
+        try:
+            client = criar_cliente_supabase_sessao(url, key)
+            resp = client.auth.refresh_session(rt_ls)
+            sess = getattr(resp, "session", None)
+            usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
+            if sess and usr:
+                registrar_sessao_ativa(usr, sess, client, auth_sid=sid_ls or None, recarregar_projetos=True)
+                return False
+            st.session_state["_cookie_sync_op"] = ("clear", "", "")
+        except Exception as exc:
+            if _erro_token_invalido(exc):
+                st.session_state["_cookie_sync_op"] = ("clear", "", "")
+                st.session_state["auth_flash_error"] = "Sua sessão expirou. Faça login novamente."
+            else:
+                st.session_state["auth_flash_error"] = f"Não foi possível reconectar agora ({exc}). Atualize a página."
+    return False
 
 
 def limpar_pkce_expirado(pkce_store: Dict[str, Any]) -> None:
@@ -373,7 +523,20 @@ def obter_cliente_autenticado() -> Optional[Any]:
             url, key, access_token=access_token, refresh_token=refresh_token
         )
         st.session_state["_sb_session_client"] = client
-    elif access_token:
+
+    exp_at = float(auth_info.get("expires_at") or 0)
+    if exp_at and (exp_at - time.time() < 120) and refresh_token and client is not None:
+        try:
+            resp = client.auth.refresh_session(refresh_token)
+            sess = getattr(resp, "session", None)
+            usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
+            if sess and usr:
+                registrar_sessao_ativa(usr, sess, client, auth_sid=auth_info.get("auth_sid"))
+                access_token = sess.access_token
+        except Exception:
+            pass
+
+    if access_token and client is not None:
         try:
             client.postgrest.auth(access_token)
         except Exception:
@@ -424,17 +587,7 @@ def processar_retorno_oauth() -> None:
         usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
 
         if sess and usr:
-            st.session_state["auth_user"] = {
-                "id": str(usr.id),
-                "email": str(usr.email or "Usuário Google"),
-                "access_token": sess.access_token,
-                "refresh_token": sess.refresh_token,
-                "modo_local": False,
-            }
-            st.session_state["_sb_session_client"] = client
-            st.session_state["projetos_carregados_flag"] = False
-            st.session_state["_just_logged_out"] = False
-            st.session_state["_cookie_sync_op"] = ("set", sess.refresh_token)
+            registrar_sessao_ativa(usr, sess, client, recarregar_projetos=True)
             st.query_params.clear()
             st.rerun()
         else:
@@ -479,6 +632,14 @@ def gerar_url_google_sso(url: str, key: str, redirect_url: str) -> Optional[str]
 
 
 def fazer_logout() -> None:
+    auth_info = st.session_state.get("auth_user") or {}
+    auth_sid = auth_info.get("auth_sid")
+    if auth_sid:
+        try:
+            obter_infra_supabase().get("sessions_store", {}).pop(auth_sid, None)
+        except Exception:
+            pass
+
     client = st.session_state.get("_sb_session_client")
     if client:
         try:
@@ -495,7 +656,8 @@ def fazer_logout() -> None:
     ]:
         st.session_state.pop(k, None)
     st.session_state["_just_logged_out"] = True
-    st.session_state["_cookie_sync_op"] = ("clear", "")
+    st.session_state["_ls_auth_checked"] = True
+    st.session_state["_cookie_sync_op"] = ("clear", "", "")
     st.rerun()
 
 
@@ -2288,17 +2450,7 @@ def renderizar_tela_login() -> None:
                             client = criar_cliente_supabase_sessao(url, key)
                             resp = client.auth.sign_in_with_password({"email": email_in.strip(), "password": senha_in})
                             if resp.session and resp.user:
-                                st.session_state["auth_user"] = {
-                                    "id": str(resp.user.id),
-                                    "email": str(resp.user.email),
-                                    "access_token": resp.session.access_token,
-                                    "refresh_token": resp.session.refresh_token,
-                                    "modo_local": False,
-                                }
-                                st.session_state["_sb_session_client"] = client
-                                st.session_state["projetos_carregados_flag"] = False
-                                st.session_state["_just_logged_out"] = False
-                                st.session_state["_cookie_sync_op"] = ("set", resp.session.refresh_token)
+                                registrar_sessao_ativa(resp.user, resp.session, client, recarregar_projetos=True)
                                 st.rerun()
                         except Exception as exc:
                             st.error(f"Não foi possível entrar: {exc}")
@@ -2327,17 +2479,7 @@ def renderizar_tela_login() -> None:
                                 }
                             )
                             if resp.session and resp.user:
-                                st.session_state["auth_user"] = {
-                                    "id": str(resp.user.id),
-                                    "email": str(resp.user.email),
-                                    "access_token": resp.session.access_token,
-                                    "refresh_token": resp.session.refresh_token,
-                                    "modo_local": False,
-                                }
-                                st.session_state["_sb_session_client"] = client
-                                st.session_state["projetos_carregados_flag"] = False
-                                st.session_state["_just_logged_out"] = False
-                                st.session_state["_cookie_sync_op"] = ("set", resp.session.refresh_token)
+                                registrar_sessao_ativa(resp.user, resp.session, client, recarregar_projetos=True)
                                 st.success("Conta criada! Entrando...")
                                 st.rerun()
                             else:
@@ -2791,7 +2933,9 @@ def renderizar_app_principal() -> None:
 def main() -> None:
     inicializar_estado()
     processar_retorno_oauth()
-    restaurar_sessao_por_cookie()
+    if not st.session_state.get("auth_user") and not st.session_state.get("_just_logged_out"):
+        if restaurar_sessao_persistente():
+            return
 
     if not st.session_state.get("auth_user"):
         renderizar_tela_login()
