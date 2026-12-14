@@ -2096,15 +2096,19 @@ def renderizar_secao_tabela_e_kpis() -> None:
         if modo_ed != modo_ed_atual:
             if modo_ed:
                 st.session_state["modo_edicao_tabela"] = True
+                st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                st.session_state["_ed_draft"] = None
                 st.session_state["_confirmar_descarte_edicao"] = False
                 st.session_state["_col_remover_confirmar"] = None
+                st.session_state["_ed_painel_col_aberto"] = False
                 st.rerun(scope="app")
             else:
-                ed_dados = st.session_state.get("editor_dados_principal") or {}
-                ed_nomes = st.session_state.get("editor_nomes_colunas") or {}
+                ed_token_chk = f"{st.session_state.get('bridge_seq', 1)}_{st.session_state.get('_ed_session_seq', 1)}"
+                draft_chk = st.session_state.get("_ed_draft")
                 tem_pendencias = bool(
-                    (isinstance(ed_dados, dict) and (ed_dados.get("edited_rows") or ed_dados.get("added_rows") or ed_dados.get("deleted_rows")))
-                    or (isinstance(ed_nomes, dict) and ed_nomes.get("edited_rows"))
+                    isinstance(draft_chk, dict)
+                    and draft_chk.get("token") == ed_token_chk
+                    and draft_chk.get("dirty")
                 )
                 if tem_pendencias:
                     st.session_state["_confirmar_descarte_edicao"] = True
@@ -2112,8 +2116,10 @@ def renderizar_secao_tabela_e_kpis() -> None:
                     st.rerun()
                 else:
                     st.session_state["modo_edicao_tabela"] = False
+                    st.session_state["_ed_draft"] = None
                     st.session_state["_confirmar_descarte_edicao"] = False
                     st.session_state["_col_remover_confirmar"] = None
+                    st.session_state["_ed_painel_col_aberto"] = False
                     st.rerun(scope="app")
 
     if st.session_state.get("_confirmar_descarte_edicao") and st.session_state.get("modo_edicao_tabela"):
@@ -2122,9 +2128,10 @@ def renderizar_secao_tabela_e_kpis() -> None:
         if cd1.button("🗑️ Sim, descartar mudanças", type="primary", use_container_width=True, key="btn_descartar_ed_tabela"):
             st.session_state["_confirmar_descarte_edicao"] = False
             st.session_state["modo_edicao_tabela"] = False
+            st.session_state["_ed_draft"] = None
             st.session_state["_col_remover_confirmar"] = None
-            st.session_state.pop("editor_dados_principal", None)
-            st.session_state.pop("editor_nomes_colunas", None)
+            st.session_state["_ed_painel_col_aberto"] = False
+            st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
             st.session_state["_tgl_ed_seq"] = st.session_state.get("_tgl_ed_seq", 0) + 1
             st.rerun(scope="app")
         if cd2.button("✏️ Continuar editando", use_container_width=True, key="btn_continuar_ed_tabela"):
@@ -2200,38 +2207,40 @@ def renderizar_secao_tabela_e_kpis() -> None:
         else:
             column_cfg[k] = st.column_config.TextColumn(lbl, pinned=pinned)
 
-    # Barra de rolagem horizontal superior sincronizada (além da inferior e vertical direita)
-    renderizar_barra_rolagem_topo_tabela()
-
     if st.session_state.get("modo_edicao_tabela"):
-        st.caption("🗑️ **Remover Coluna** — clique no **✖** da coluna que deseja excluir:")
-        cols_btn_rem = st.columns(min(4, len(colunas)))
-        for idx_c, c_meta in enumerate(colunas):
-            with cols_btn_rem[idx_c % len(cols_btn_rem)]:
-                if st.button(
-                    f"✖ {c_meta['label']}",
-                    key=f"btn_req_rem_col_{c_meta['key']}",
-                    disabled=len(colunas) <= 1,
-                    use_container_width=True,
-                ):
-                    st.session_state["_col_remover_confirmar"] = c_meta["key"]
-                    st.rerun()
+        ed_token = f"{st.session_state.get('bridge_seq', 1)}_{st.session_state.get('_ed_session_seq', 1)}"
+        draft_at = st.session_state.get("_ed_draft")
+        if isinstance(draft_at, dict) and draft_at.get("token") == ed_token and isinstance(draft_at.get("colunas"), list):
+            colunas_ed = draft_at["colunas"]
+            dados_ed = draft_at.get("dados") if isinstance(draft_at.get("dados"), list) else dados
+            dirty_ed = bool(draft_at.get("dirty"))
+        else:
+            colunas_ed = colunas
+            dados_ed = dados
+            dirty_ed = False
+
+        col_map_ed = {c["key"]: c for c in colunas_ed}
+        col_keys_ed = [c["key"] for c in colunas_ed]
+        cols_num_ed = [c["key"] for c in colunas_ed if c.get("type") in ("number", "currency", "percent")]
 
         k_rem_pend = st.session_state.get("_col_remover_confirmar")
-        if k_rem_pend and k_rem_pend in col_map:
-            lbl_rem_pend = col_map[k_rem_pend]["label"]
+        if k_rem_pend and k_rem_pend in col_map_ed:
+            lbl_rem_pend = col_map_ed[k_rem_pend]["label"]
             st.warning(f"⚠️ Tem certeza que deseja remover definitivamente a coluna **'{lbl_rem_pend}'**?")
             rc_ok, rc_cancel = st.columns(2)
             if rc_ok.button("✅ Sim, remover coluna", type="primary", use_container_width=True, key="btn_conf_rem_col_direta"):
                 salvar_snapshot_undo(f"Antes de remover coluna '{lbl_rem_pend}'")
-                est["colunas"] = [c for c in est["colunas"] if c["key"] != k_rem_pend]
-                for r in est["dados"]:
+                novas_cols_rem = [c for c in colunas_ed if c["key"] != k_rem_pend]
+                novos_dados_rem = [dict(r) for r in dados_ed]
+                for r in novos_dados_rem:
                     r.pop(k_rem_pend, None)
+                est["colunas"] = [dict(c) for c in novas_cols_rem]
+                est["dados"] = [dict(r) for r in novos_dados_rem]
                 limpar_referencias_quebradas()
                 registrar_changelog(f"Removeu definitivamente a coluna '{lbl_rem_pend}' — NÃO recriar")
                 st.session_state["_col_remover_confirmar"] = None
-                st.session_state.pop("editor_dados_principal", None)
-                st.session_state.pop("editor_nomes_colunas", None)
+                st.session_state["_ed_draft"] = None
+                st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                 st.session_state["bridge_seq"] += 1
                 st.toast(f"Coluna '{lbl_rem_pend}' removida!", icon="🗑️")
                 st.rerun(scope="app")
@@ -2239,162 +2248,224 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 st.session_state["_col_remover_confirmar"] = None
                 st.rerun()
 
-        with st.expander("➕ Nova Coluna / Calculada & 🔧 Tipo / Unidade das Colunas", expanded=False):
-            tab_nova_col, tab_tipo_col = st.tabs(["➕ Nova Coluna / Calculada", "🔧 Alterar Tipo / Unidade"])
-            with tab_nova_col:
-                tipo_add = st.radio("Modo de criação", ["Coluna Manual", "Coluna Calculada"], horizontal=True, key="rad_tipo_add_col")
-                if tipo_add == "Coluna Manual":
-                    a1, a2, a3 = st.columns([2, 1.2, 1.5], vertical_alignment="bottom")
-                    novo_lbl = a1.text_input("Nome da nova coluna", placeholder="Ex: Observação", key="add_col_lbl")
-                    novo_tp = a2.selectbox("Tipo", ["text", "number", "currency", "percent", "date"], key="add_col_tp")
-                    val_pad = a3.text_input("Valor inicial", value="0" if novo_tp in ("number", "currency", "percent") else "", key="add_col_def")
-                    if st.button("Adicionar Coluna Manual", type="primary", key="btn_exec_add_manual"):
-                        if not novo_lbl.strip():
-                            st.error("Informe o nome da coluna.")
-                        else:
-                            base_k = re.sub(r"[^a-z0-9_]+", "_", novo_lbl.strip().lower()).strip("_") or "coluna"
-                            k_final = base_k
-                            suf = 2
-                            while k_final in col_keys:
-                                k_final = f"{base_k}_{suf}"
-                                suf += 1
-                            salvar_snapshot_undo(f"Antes de adicionar coluna '{novo_lbl}'")
-                            val_conv: Any = val_pad
-                            if novo_tp in ("number", "currency", "percent"):
-                                try:
-                                    val_conv = float(str(val_pad).replace(",", "."))
-                                except Exception:
-                                    val_conv = None
-                            est["colunas"].append(
-                                {"key": k_final, "label": novo_lbl.strip(), "type": novo_tp, "unidade": "", "direcao_ideal": "neutro"}
-                            )
-                            for r in est["dados"]:
-                                r[k_final] = val_conv
-                            registrar_changelog(f"Adicionou a coluna manual '{novo_lbl.strip()}' (tipo {novo_tp})")
-                            st.session_state["bridge_seq"] += 1
-                            st.toast(f"Coluna '{novo_lbl.strip()}' adicionada!", icon="✅")
-                            st.rerun(scope="app")
-                else:
-                    if not cols_num:
-                        st.info("É necessário ter pelo menos 1 coluna numérica para criar uma coluna calculada.")
-                    else:
-                        cc1, cc2, cc3, cc4 = st.columns([2, 1.5, 1.2, 1.5], vertical_alignment="bottom")
-                        calc_lbl = cc1.text_input("Nome da coluna calculada", placeholder="Ex: Margem (%)", key="calc_col_lbl")
-                        col_a = cc2.selectbox("Coluna A", options=cols_num, format_func=lambda k: col_map[k]["label"], key="calc_col_a")
-                        op_calc = cc3.selectbox("Operação", ["+", "-", "*", "/", "% do Total (Coluna A)"], key="calc_op")
-                        col_b = cc4.selectbox(
-                            "Coluna B",
-                            options=cols_num,
-                            format_func=lambda k: col_map[k]["label"],
-                            disabled=(op_calc == "% do Total (Coluna A)"),
-                            key="calc_col_b",
-                        )
-                        if st.button("Criar Coluna Calculada", type="primary", key="btn_exec_add_calc"):
-                            if not calc_lbl.strip():
-                                st.error("Informe o nome da nova coluna.")
+        if st.session_state.get("_ed_painel_col_aberto"):
+            with st.expander("➕ Nova Coluna / Calculada & 🔧 Tipo / Unidade das Colunas", expanded=True):
+                h_p1, h_p2 = st.columns([4, 1], vertical_alignment="center")
+                h_p1.caption("Edite tipo/unidade da coluna selecionada ou crie uma nova coluna manual/calculada:")
+                if h_p2.button("✖️ Fechar", use_container_width=True, key="btn_fechar_painel_col"):
+                    st.session_state["_ed_painel_col_aberto"] = False
+                    st.rerun()
+
+                tab_tipo_col, tab_nova_col = st.tabs(["🔧 Alterar Tipo / Unidade", "➕ Nova Coluna / Calculada"])
+                with tab_tipo_col:
+                    k_pref = st.session_state.get("_ed_painel_col_key") or ""
+                    idx_pref = col_keys_ed.index(k_pref) if k_pref in col_keys_ed else 0
+                    r1, r2, r3 = st.columns([2, 1.3, 1.3], vertical_alignment="bottom")
+                    col_ren = r1.selectbox(
+                        "Coluna",
+                        options=col_keys_ed,
+                        index=idx_pref,
+                        format_func=lambda k: col_map_ed[k]["label"],
+                        key=f"ren_col_sel_{k_pref}",
+                    )
+                    meta_r = col_map_ed[col_ren]
+                    tipos_l = ["text", "number", "currency", "percent", "date"]
+                    novo_tp_r = r2.selectbox(
+                        "Tipo",
+                        tipos_l,
+                        index=tipos_l.index(meta_r["type"]) if meta_r["type"] in tipos_l else 0,
+                        key=f"ren_col_tp_{col_ren}",
+                    )
+                    nova_un_r = r3.text_input("Unidade", value=meta_r.get("unidade", ""), key=f"ren_col_un_{col_ren}")
+                    if st.button("Aplicar Tipo / Unidade", type="primary", key="btn_exec_ren_col"):
+                        salvar_snapshot_undo(f"Antes de alterar tipo/unidade de '{meta_r['label']}'")
+                        est["colunas"] = [dict(c) for c in colunas_ed]
+                        est["dados"] = [dict(r) for r in dados_ed]
+                        for c_item in est["colunas"]:
+                            if c_item["key"] == col_ren:
+                                c_item["type"] = novo_tp_r
+                                c_item["unidade"] = nova_un_r.strip()
+                        st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+                        registrar_changelog(f"Alterou coluna '{meta_r['label']}' para tipo {novo_tp_r} (unidade: '{nova_un_r.strip()}')")
+                        st.session_state["_ed_painel_col_aberto"] = False
+                        st.session_state["_ed_draft"] = None
+                        st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                        st.session_state["bridge_seq"] += 1
+                        st.toast("Tipo/unidade atualizados!", icon="🔧")
+                        st.rerun(scope="app")
+
+                with tab_nova_col:
+                    tipo_add = st.radio("Modo de criação", ["Coluna Manual", "Coluna Calculada"], horizontal=True, key="rad_tipo_add_col")
+                    if tipo_add == "Coluna Manual":
+                        a1, a2, a3 = st.columns([2, 1.2, 1.5], vertical_alignment="bottom")
+                        novo_lbl = a1.text_input("Nome da nova coluna", placeholder="Ex: Observação", key="add_col_lbl")
+                        novo_tp = a2.selectbox("Tipo", ["text", "number", "currency", "percent", "date"], key="add_col_tp")
+                        val_pad = a3.text_input("Valor inicial", value="0" if novo_tp in ("number", "currency", "percent") else "", key="add_col_def")
+                        if st.button("Adicionar Coluna Manual", type="primary", key="btn_exec_add_manual"):
+                            if not novo_lbl.strip():
+                                st.error("Informe o nome da coluna.")
                             else:
-                                base_k = re.sub(r"[^a-z0-9_]+", "_", calc_lbl.strip().lower()).strip("_") or "calc"
+                                base_k = re.sub(r"[^a-z0-9_]+", "_", novo_lbl.strip().lower()).strip("_") or "coluna"
                                 k_final = base_k
                                 suf = 2
-                                while k_final in col_keys:
+                                while k_final in col_keys_ed:
                                     k_final = f"{base_k}_{suf}"
                                     suf += 1
-                                salvar_snapshot_undo(f"Antes de criar coluna calculada '{calc_lbl}'")
-                                vals_a = [r.get(col_a) for r in est["dados"]]
-                                soma_a = sum(float(x) for x in vals_a if isinstance(x, (int, float)) and not np.isnan(x))
-                                for r in est["dados"]:
-                                    va = r.get(col_a)
-                                    vb = r.get(col_b)
+                                salvar_snapshot_undo(f"Antes de adicionar coluna '{novo_lbl}'")
+                                est["colunas"] = [dict(c) for c in colunas_ed]
+                                est["dados"] = [dict(r) for r in dados_ed]
+                                val_conv: Any = val_pad
+                                if novo_tp in ("number", "currency", "percent"):
                                     try:
-                                        fa = float(va) if va is not None else None
-                                        fb = float(vb) if vb is not None else None
+                                        val_conv = float(str(val_pad).replace(",", "."))
                                     except Exception:
-                                        fa = fb = None
-                                    if op_calc == "% do Total (Coluna A)":
-                                        r[k_final] = round((fa / soma_a) * 100.0, 4) if (fa is not None and soma_a != 0) else None
-                                    elif fa is None or fb is None:
-                                        r[k_final] = None
-                                    elif op_calc == "+":
-                                        r[k_final] = round(fa + fb, 4)
-                                    elif op_calc == "-":
-                                        r[k_final] = round(fa - fb, 4)
-                                    elif op_calc == "*":
-                                        r[k_final] = round(fa * fb, 4)
-                                    elif op_calc == "/":
-                                        r[k_final] = round(fa / fb, 4) if fb != 0 else None
-
-                                tp_res = "percent" if op_calc == "% do Total (Coluna A)" else "number"
+                                        val_conv = None
                                 est["colunas"].append(
-                                    {"key": k_final, "label": calc_lbl.strip(), "type": tp_res, "unidade": "%" if tp_res == "percent" else "", "direcao_ideal": "maior"}
+                                    {"key": k_final, "label": novo_lbl.strip(), "type": novo_tp, "unidade": "", "direcao_ideal": "neutro"}
                                 )
-                                registrar_changelog(f"Criou coluna calculada '{calc_lbl.strip()}' ({col_a} {op_calc} {col_b if op_calc != '% do Total (Coluna A)' else ''})")
+                                for r in est["dados"]:
+                                    r[k_final] = val_conv
+                                registrar_changelog(f"Adicionou a coluna manual '{novo_lbl.strip()}' (tipo {novo_tp})")
+                                st.session_state["_ed_painel_col_aberto"] = False
+                                st.session_state["_ed_draft"] = None
+                                st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                                 st.session_state["bridge_seq"] += 1
-                                st.toast(f"Coluna calculada '{calc_lbl.strip()}' criada!", icon="🧮")
+                                st.toast(f"Coluna '{novo_lbl.strip()}' adicionada!", icon="✅")
                                 st.rerun(scope="app")
+                    else:
+                        if not cols_num_ed:
+                            st.info("É necessário ter pelo menos 1 coluna numérica para criar uma coluna calculada.")
+                        else:
+                            cc1, cc2, cc3, cc4 = st.columns([2, 1.5, 1.2, 1.5], vertical_alignment="bottom")
+                            calc_lbl = cc1.text_input("Nome da coluna calculada", placeholder="Ex: Margem (%)", key="calc_col_lbl")
+                            col_a = cc2.selectbox("Coluna A", options=cols_num_ed, format_func=lambda k: col_map_ed[k]["label"], key="calc_col_a")
+                            op_calc = cc3.selectbox("Operação", ["+", "-", "*", "/", "% do Total (Coluna A)"], key="calc_op")
+                            col_b = cc4.selectbox(
+                                "Coluna B",
+                                options=cols_num_ed,
+                                format_func=lambda k: col_map_ed[k]["label"],
+                                disabled=(op_calc == "% do Total (Coluna A)"),
+                                key="calc_col_b",
+                            )
+                            if st.button("Criar Coluna Calculada", type="primary", key="btn_exec_add_calc"):
+                                if not calc_lbl.strip():
+                                    st.error("Informe o nome da nova coluna.")
+                                else:
+                                    base_k = re.sub(r"[^a-z0-9_]+", "_", calc_lbl.strip().lower()).strip("_") or "calc"
+                                    k_final = base_k
+                                    suf = 2
+                                    while k_final in col_keys_ed:
+                                        k_final = f"{base_k}_{suf}"
+                                        suf += 1
+                                    salvar_snapshot_undo(f"Antes de criar coluna calculada '{calc_lbl}'")
+                                    est["colunas"] = [dict(c) for c in colunas_ed]
+                                    est["dados"] = [dict(r) for r in dados_ed]
+                                    vals_a = [r.get(col_a) for r in est["dados"]]
+                                    soma_a = sum(float(x) for x in vals_a if isinstance(x, (int, float)) and not np.isnan(x))
+                                    for r in est["dados"]:
+                                        va = r.get(col_a)
+                                        vb = r.get(col_b)
+                                        try:
+                                            fa = float(va) if va is not None else None
+                                            fb = float(vb) if vb is not None else None
+                                        except Exception:
+                                            fa = fb = None
+                                        if op_calc == "% do Total (Coluna A)":
+                                            r[k_final] = round((fa / soma_a) * 100.0, 4) if (fa is not None and soma_a != 0) else None
+                                        elif fa is None or fb is None:
+                                            r[k_final] = None
+                                        elif op_calc == "+":
+                                            r[k_final] = round(fa + fb, 4)
+                                        elif op_calc == "-":
+                                            r[k_final] = round(fa - fb, 4)
+                                        elif op_calc == "*":
+                                            r[k_final] = round(fa * fb, 4)
+                                        elif op_calc == "/":
+                                            r[k_final] = round(fa / fb, 4) if fb != 0 else None
 
-            with tab_tipo_col:
-                r1, r2, r3 = st.columns([2, 1.3, 1.3], vertical_alignment="bottom")
-                col_ren = r1.selectbox("Coluna", options=col_keys, format_func=lambda k: col_map[k]["label"], key="ren_col_sel")
-                meta_r = col_map[col_ren]
-                tipos_l = ["text", "number", "currency", "percent", "date"]
-                novo_tp_r = r2.selectbox("Tipo", tipos_l, index=tipos_l.index(meta_r["type"]) if meta_r["type"] in tipos_l else 0, key="ren_col_tp")
-                nova_un_r = r3.text_input("Unidade", value=meta_r.get("unidade", ""), key="ren_col_un")
-                if st.button("Aplicar Tipo / Unidade", key="btn_exec_ren_col"):
-                    salvar_snapshot_undo(f"Antes de alterar tipo/unidade de '{meta_r['label']}'")
-                    meta_r["type"] = novo_tp_r
-                    meta_r["unidade"] = nova_un_r.strip()
-                    st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-                    registrar_changelog(f"Alterou coluna '{meta_r['label']}' para tipo {novo_tp_r} (unidade: '{meta_r['unidade']}')")
-                    st.session_state["bridge_seq"] += 1
-                    st.toast("Tipo/unidade atualizados!", icon="🔧")
-                    st.rerun(scope="app")
+                                    tp_res = "percent" if op_calc == "% do Total (Coluna A)" else "number"
+                                    est["colunas"].append(
+                                        {"key": k_final, "label": calc_lbl.strip(), "type": tp_res, "unidade": "%" if tp_res == "percent" else "", "direcao_ideal": "maior"}
+                                    )
+                                    registrar_changelog(f"Criou coluna calculada '{calc_lbl.strip()}' ({col_a} {op_calc} {col_b if op_calc != '% do Total (Coluna A)' else ''})")
+                                    st.session_state["_ed_painel_col_aberto"] = False
+                                    st.session_state["_ed_draft"] = None
+                                    st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                                    st.session_state["bridge_seq"] += 1
+                                    st.toast(f"Coluna calculada '{calc_lbl.strip()}' criada!", icon="🧮")
+                                    st.rerun(scope="app")
 
-        st.caption("🏷️ **Nomes das Colunas** — dê dois cliques em qualquer nome abaixo para alterá-lo (igual às células):")
-        df_headers_orig = pd.DataFrame([{c["key"]: c["label"] for c in colunas}])
-        headers_col_cfg = {
-            c["key"]: st.column_config.TextColumn(f"Coluna {idx + 1}", pinned=(idx == 0))
-            for idx, c in enumerate(colunas)
-        }
-        df_headers_edit = st.data_editor(
-            df_headers_orig,
-            column_config=headers_col_cfg,
-            num_rows="fixed",
-            use_container_width=True,
-            hide_index=True,
-            key="editor_nomes_colunas",
-        )
-        st.caption("📋 **Células e Linhas** — dê dois cliques em qualquer célula para editar, adicione ou remova linhas e clique em **Salvar Edições da Tabela**:")
-        df_editado = st.data_editor(
-            df_orig,
-            column_config=column_cfg,
-            num_rows="dynamic",
-            use_container_width=True,
-            key="editor_dados_principal",
-        )
-        if st.button("✅ Salvar Edições da Tabela", type="primary"):
+        if _cg_table_editor_comp is not None:
+            res_ed = _cg_table_editor_comp(
+                session_token=ed_token,
+                colunas=colunas_ed,
+                dados=dados_ed,
+                dirty_inicial=dirty_ed,
+                key="cg_table_editor_main",
+            )
+            if isinstance(res_ed, dict) and res_ed.get("session_token") == ed_token:
+                st.session_state["_ed_draft"] = {
+                    "token": ed_token,
+                    "dirty": bool(res_ed.get("dirty")),
+                    "colunas": res_ed.get("colunas") if isinstance(res_ed.get("colunas"), list) else colunas_ed,
+                    "dados": res_ed.get("dados") if isinstance(res_ed.get("dados"), list) else dados_ed,
+                }
+                act = res_ed.get("action")
+                if isinstance(act, dict) and act.get("seq") and act.get("seq") != st.session_state.get("_last_table_action_seq"):
+                    st.session_state["_last_table_action_seq"] = act["seq"]
+                    if act.get("type") == "remove_col":
+                        st.session_state["_col_remover_confirmar"] = act.get("col_key")
+                        st.session_state["_ed_painel_col_aberto"] = False
+                        st.rerun()
+                    elif act.get("type") == "edit_col":
+                        ck_act = str(act.get("col_key") or "")
+                        if st.session_state.get("_ed_painel_col_aberto") and st.session_state.get("_ed_painel_col_key") == ck_act:
+                            st.session_state["_ed_painel_col_aberto"] = False
+                        else:
+                            st.session_state["_ed_painel_col_aberto"] = True
+                            st.session_state["_ed_painel_col_key"] = ck_act
+                        st.session_state["_col_remover_confirmar"] = None
+                        st.rerun()
+
+        if st.button("✅ Salvar Edições da Tabela", type="primary", key="btn_salvar_ed_tabela_direta"):
             salvar_snapshot_undo("Antes de editar células/nomes das colunas da tabela")
-            novos_nomes = df_headers_edit.iloc[0].to_dict() if not df_headers_edit.empty else {}
+            draft_fin = st.session_state.get("_ed_draft")
+            cols_fin = (
+                draft_fin["colunas"]
+                if (isinstance(draft_fin, dict) and draft_fin.get("token") == ed_token and isinstance(draft_fin.get("colunas"), list))
+                else colunas_ed
+            )
+            regs_fin = (
+                draft_fin["dados"]
+                if (isinstance(draft_fin, dict) and draft_fin.get("token") == ed_token and isinstance(draft_fin.get("dados"), list))
+                else dados_ed
+            )
+            ant_labels = {c["key"]: c["label"] for c in est["colunas"]}
             renomeadas = []
-            for c in st.session_state["estudio_atual"]["colunas"]:
-                novo_lbl_c = str(novos_nomes.get(c["key"]) or "").strip()
-                if novo_lbl_c and novo_lbl_c != c["label"]:
-                    renomeadas.append(f"'{c['label']}' → '{novo_lbl_c}'")
-                    c["label"] = novo_lbl_c
-            novos_regs = df_editado.where(pd.notna(df_editado), None).to_dict(orient="records")
-            st.session_state["estudio_atual"]["dados"] = novos_regs
+            for c_new in cols_fin:
+                k_c = c_new.get("key")
+                lbl_n = str(c_new.get("label") or "").strip()
+                if k_c in ant_labels and lbl_n and lbl_n != ant_labels[k_c]:
+                    renomeadas.append(f"'{ant_labels[k_c]}' → '{lbl_n}'")
+            est["colunas"] = cols_fin
+            est["dados"] = regs_fin
+            st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
             st.session_state["modo_edicao_tabela"] = False
             st.session_state["_confirmar_descarte_edicao"] = False
             st.session_state["_col_remover_confirmar"] = None
-            st.session_state.pop("editor_dados_principal", None)
-            st.session_state.pop("editor_nomes_colunas", None)
+            st.session_state["_ed_painel_col_aberto"] = False
+            st.session_state["_ed_draft"] = None
+            st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
             st.session_state["_tgl_ed_seq"] = st.session_state.get("_tgl_ed_seq", 0) + 1
             if renomeadas:
                 registrar_changelog(f"Renomeou coluna(s) na tabela: {', '.join(renomeadas)}")
-            registrar_changelog(f"Editou diretamente os dados/linhas da tabela (agora com {len(novos_regs)} registros)")
+            registrar_changelog(f"Editou diretamente os dados/linhas da tabela (agora com {len(regs_fin)} registros)")
             st.session_state["bridge_seq"] += 1
             st.toast("Edições salvas na tabela!", icon="✅")
             st.rerun(scope="app")
     else:
+        # Barra de rolagem horizontal superior sincronizada sempre imediatamente acima da tabela
+        renderizar_barra_rolagem_topo_tabela()
         st.dataframe(
             df_filtrado,
             column_config=column_cfg,
