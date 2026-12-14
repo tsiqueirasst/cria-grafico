@@ -1083,6 +1083,42 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
     }
 
 
+def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    """Anexa registros de uma etapa (2+) ao estúdio atual sem duplicar linhas."""
+    novos_raw = lote_obj.get("dados")
+    if not isinstance(novos_raw, list):
+        novos_raw = []
+
+    colunas_base = list(estudio_base.get("colunas") or [])
+    dados_atuais = list(estudio_base.get("dados") or [])
+    lote_norm = normalizar_payload_estudio({
+        "colunas": colunas_base,
+        "dados": novos_raw,
+    })
+    chaves_cols = [c["key"] for c in colunas_base]
+
+    def _assinatura_linha(row: Dict[str, Any]) -> str:
+        if chaves_cols:
+            return "|".join(str(row.get(k, "")).strip().lower() for k in chaves_cols)
+        return json.dumps(row, sort_keys=True, ensure_ascii=False)
+
+    vistos = {_assinatura_linha(r) for r in dados_atuais if isinstance(r, dict)}
+    adicionados = 0
+    for r in lote_norm.get("dados") or []:
+        if not isinstance(r, dict):
+            continue
+        sig = _assinatura_linha(r)
+        if sig in vistos:
+            continue
+        vistos.add(sig)
+        dados_atuais.append(dict(r))
+        adicionados += 1
+
+    combinado = dict(estudio_base)
+    combinado["dados"] = dados_atuais
+    return normalizar_payload_estudio(combinado), adicionados
+
+
 def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
     colunas = estudio.get("colunas") or []
     dados = estudio.get("dados") or []
@@ -1177,6 +1213,7 @@ def inicializar_estado() -> None:
         "_confirmar_novo_projeto": False,
         "ultimo_pedido_ia": "",
         "ultimo_tema_ia": "",
+        "_paginacao_pendente": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1201,6 +1238,7 @@ def executar_novo_projeto_zero() -> None:
     st.session_state["mostrar_renomear_proj"] = False
     st.session_state["ultimo_pedido_ia"] = ""
     st.session_state["ultimo_tema_ia"] = ""
+    st.session_state["_paginacao_pendente"] = None
     st.session_state.pop("_df_filtrado_cache", None)
     st.session_state.pop("ta_estudio_json", None)
     st.session_state.pop("inp_nome_salvar_nuvem", None)
@@ -1295,7 +1333,15 @@ CONTRATO_SCHEMA_PROMPT = """
 REGRAS DE FORMATO OBRIGATÓRIAS:
 1. Retorne EXCLUSIVAMENTE um bloco JSON válido dentro de ```json ... ``` (sem texto explicativo fora do JSON).
 2. Não use comentários // ou /* */, não use NaN/Infinity (use null), não deixe vírgulas sobrando no fim.
-3. Siga exatamente este schema JSON:
+3. REGRA DE ENTREGA EM ETAPAS (ANTI-CORTE PARA RESPOSTAS GRANDES):
+   - Avalie o tamanho total do JSON (nº de registros × nº de colunas).
+   - Se tudo couber com folga em uma única resposta (ex.: até ~25 registros com poucas colunas, ou até ~12 registros se houver 10+ colunas), retorne TUDO de uma vez com "paginacao": { "etapa_atual": 1, "total_etapas_estimado": 1, "tem_mais": false }.
+   - Se o pedido exigir muitos registros (ex.: todos os países do mundo, listas longas) ou muitas colunas por item de modo que possa ultrapassar o limite de caracteres da resposta, NÃO tente enviar tudo de uma vez e NÃO corte o JSON no meio:
+     * Divida em ETAPAS (lotes seguros de ~12 a 25 registros por etapa, ou ~10 a 15 registros quando houver 12+ colunas).
+     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo apenas o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true).
+     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de registros inéditos, usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false na última etapa). Não repita "colunas", "sugestoes" nem registros já enviados.
+   - Dica de economia de caracteres: compacte cada objeto de "dados" em uma única linha e use null para dados indisponíveis.
+4. Siga exatamente este schema JSON:
 {
   "titulo": "Título analítico claro do tema",
   "resumo_contexto": "Resumo curto explicando o recorte e unidade dos dados",
@@ -1337,6 +1383,12 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
         "escala": "Bruto"
       }
     ]
+  },
+  "paginacao": {
+    "etapa_atual": 1,
+    "total_etapas_estimado": 1,
+    "tem_mais": false,
+    "proximo_recorte": ""
   }
 }
 Tipos aceitos para "tipo" da série: "Barras Verticais", "Barras Horizontais", "Linhas", "Área", "Dispersão", "Bolhas", "Pizza", "Rosca", "Radar", "Treemap", "Funil", "Boxplot", "Histograma", "Heatmap".
@@ -1345,9 +1397,9 @@ Tipos aceitos para "tipo" da série: "Barras Verticais", "Barras Horizontais", "
 
 def montar_prompt_criacao(tema: str, qtd_itens: int = 0) -> str:
     regra_qtd = (
-        "Quantidade de registros: traga TODOS os registros relevantes existentes para responder ao tema com completude (sem omitir itens importantes)."
+        "Quantidade de registros: traga TODOS os registros relevantes existentes para responder ao tema com completude (se for um volume grande de registros ou muitas colunas, entregue em etapas usando o campo 'paginacao' sem omitir itens)."
         if qtd_itens <= 0
-        else f"Quantidade exata/aproximada de registros/linhas principais: {qtd_itens} registros bem representativos."
+        else f"Quantidade exata/aproximada de registros/linhas principais: {qtd_itens} registros bem representativos (divida em etapas via 'paginacao' se o JSON completo ficar muito extenso)."
     )
     return (
         f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
@@ -1389,7 +1441,8 @@ def montar_prompt_alteracao(pedido: str) -> str:
         "ATENÇÃO — REGRA ABSOLUTA DE SINCRONIZAÇÃO:\n"
         "IGNORE versões antigas da tabela que possam aparecer acima neste chat. "
         "O usuário editou o projeto diretamente no aplicativo. "
-        "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n\n"
+        "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n"
+        "Se a tabela atualizada ficar muito extensa (muitos registros ou muitas colunas), use a entrega em etapas ('paginacao') garantindo que todos os registros devidos sejam entregues ao longo das etapas.\n\n"
         f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
         f"PEDIDO DO USUÁRIO AGORA:\n{pedido.strip()}\n\n"
         f"ESTADO REAL ATUAL (JSON):\n```json\n{json.dumps(estado_real, ensure_ascii=False)}\n```\n\n"
@@ -3002,7 +3055,9 @@ def renderizar_app_principal() -> None:
 
             if tema_novo.strip():
                 tema_para_prompt = tema_novo.strip()
-                st.caption(f"Tema pronto para envio: **{tema_para_prompt}**")
+                tema_exib = tema_para_prompt.replace("$", "\\$")
+                st.caption(f"Tema pronto para envio: **{tema_exib}**")
+                st.caption("📦 Se o volume de dados/colunas for grande, o AI Studio entregará automaticamente em etapas (lotes) e o Tampermonkey juntará tudo antes de carregar.")
                 prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg))
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_novo,
@@ -3043,13 +3098,43 @@ def renderizar_app_principal() -> None:
                 st.error(err_msg or "JSON inválido.")
             else:
                 try:
+                    pag = obj_parsed.get("paginacao") if isinstance(obj_parsed, dict) else None
+                    etapa_p = int(pag.get("etapa_atual", 1)) if isinstance(pag, dict) else 1
+                    est_existente = st.session_state.get("estudio_atual")
+                    eh_lote_seq = bool(isinstance(obj_parsed, dict) and est_existente and etapa_p > 1 and not obj_parsed.get("colunas"))
+
                     salvar_snapshot_undo("Antes de carregar novos dados da IA")
-                    est_norm = normalizar_payload_estudio(obj_parsed)
-                    aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
-                    st.toast(f"Dados carregados ({len(est_norm['dados'])} registros)!", icon="🎉")
+                    if eh_lote_seq:
+                        est_merged, qtd_add = mesclar_lote_estudio(est_existente, obj_parsed)
+                        aplicar_estrutura_estudio(
+                            est_merged,
+                            config_grafico_override=st.session_state.get("config_grafico"),
+                            limpar_changelog=False,
+                            incrementar_seq=True,
+                        )
+                        st.toast(f"Etapa {etapa_p} anexada (+{qtd_add} registros; total {len(est_merged['dados'])})!", icon="📦")
+                    else:
+                        est_norm = normalizar_payload_estudio(obj_parsed)
+                        aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
+                        st.toast(f"Dados carregados ({len(est_norm['dados'])} registros)!", icon="🎉")
+
+                    if isinstance(pag, dict) and pag.get("tem_mais"):
+                        st.session_state["_paginacao_pendente"] = pag
+                    else:
+                        st.session_state["_paginacao_pendente"] = None
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Erro ao estruturar dados: {exc}")
+
+        pag_pend = st.session_state.get("_paginacao_pendente")
+        if isinstance(pag_pend, dict) and pag_pend.get("tem_mais"):
+            prox_et = int(pag_pend.get("etapa_atual", 1)) + 1
+            rec_txt = f" ({pag_pend['proximo_recorte']})" if pag_pend.get("proximo_recorte") else ""
+            st.info(f"📦 Entrega parcial carregada — há mais etapas pendentes{rec_txt}. Para continuar manualmente, envie no AI Studio:")
+            st.code(
+                f"Envie agora EXCLUSIVAMENTE a Etapa {prox_et}: retorne apenas um bloco ```json ... ``` válido com \"dados\" (próximos registros inéditos, mesmas chaves de colunas) e \"paginacao\" atualizada.",
+                language="text",
+            )
 
     if not st.session_state.get("estudio_atual"):
         st.info("👆 Digite um tema acima e clique em **Abrir Google AI Studio e Gerar Dados ↗**, ou carregue um projeto de exemplo abaixo para explorar o estúdio agora.")
