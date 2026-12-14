@@ -2067,7 +2067,39 @@ def construir_figura_plotly(
     df_plot = _agregar_dataframe(df_plot, eixo_x, cols_y, agregacao)
     total_apos_agg = len(df_plot)
 
-    if ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
+    ord_x = cfg.get("ordenacao_eixo_x") or "Ordem da tabela"
+    series_com_ordem = [
+        s for s in series
+        if s.get("coluna") in df_plot.columns and s.get("ordem") in ("↑ Crescente", "↓ Decrescente")
+    ]
+
+    if series_com_ordem:
+        s_ord = series_com_ordem[0]
+        col_sort = s_ord["coluna"]
+        asc_s = s_ord["ordem"] == "↑ Crescente"
+        if pd.api.types.is_numeric_dtype(df_plot[col_sort]):
+            df_plot = df_plot.sort_values(by=col_sort, ascending=asc_s, na_position="last", kind="mergesort")
+        else:
+            df_plot = df_plot.sort_values(
+                by=col_sort,
+                ascending=asc_s,
+                na_position="last",
+                kind="mergesort",
+                key=lambda ser: ser.map(_norm_txt_filtro),
+            )
+    elif ord_x in ("↑ Crescente", "↓ Decrescente") and eixo_x in df_plot.columns:
+        asc_x = ord_x == "↑ Crescente"
+        if pd.api.types.is_numeric_dtype(df_plot[eixo_x]):
+            df_plot = df_plot.sort_values(by=eixo_x, ascending=asc_x, na_position="last", kind="mergesort")
+        else:
+            df_plot = df_plot.sort_values(
+                by=eixo_x,
+                ascending=asc_x,
+                na_position="last",
+                kind="mergesort",
+                key=lambda ser: ser.map(_norm_txt_filtro),
+            )
+    elif ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
         col_sort = cols_y[0]
         df_plot = df_plot.sort_values(
             by=col_sort,
@@ -3543,19 +3575,12 @@ def renderizar_estudio_grafico() -> None:
         def _renderizar_controles_grafico() -> None:
             with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
                 if eh_painel_lateral:
-                    c1, c2 = st.columns(2, vertical_alignment="bottom")
+                    c1 = st.container()
                     c3, c4 = st.columns(2, vertical_alignment="bottom")
                 else:
-                    c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4], vertical_alignment="bottom")
+                    c1, c3, c4 = st.columns([2.5, 1.8, 1.4], vertical_alignment="bottom")
 
                 cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key=f"graf_titulo_{gseq}")
-
-                idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
-                novo_x = c2.selectbox("Eixo X (Categorias / Tempo)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key=f"graf_eixo_x_{gseq}")
-                if novo_x != cfg.get("eixo_x"):
-                    cfg["eixo_x"] = novo_x
-                    cfg["filtro_categorias"] = []
-                    registrar_changelog(f"Alterou Eixo X do gráfico para '{col_map[novo_x]['label']}'")
 
                 op_agg = ["Nenhum (bruto)", "Soma", "Média", "Contagem", "Máximo", "Mínimo"]
                 idx_agg = op_agg.index(cfg.get("agregacao")) if cfg.get("agregacao") in op_agg else 0
@@ -3568,12 +3593,50 @@ def renderizar_estudio_grafico() -> None:
                     cfg["escala"] = nova_esc
                     registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
 
+                # Bloco Eixo X (Seleção + Ordenação + Posição juntos)
+                if eh_painel_lateral:
+                    x_c1 = st.container()
+                    x_c2, x_c3 = st.columns(2, vertical_alignment="bottom")
+                else:
+                    x_c1, x_c2, x_c3 = st.columns([2.2, 1.7, 1.4], vertical_alignment="bottom")
+
+                idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
+                novo_x = x_c1.selectbox("Eixo X (Categorias / Tempo)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key=f"graf_eixo_x_{gseq}")
+                if novo_x != cfg.get("eixo_x"):
+                    cfg["eixo_x"] = novo_x
+                    cfg["filtro_categorias"] = []
+                    registrar_changelog(f"Alterou Eixo X do gráfico para '{col_map[novo_x]['label']}'")
+
+                op_ord_x = ["Ordem da tabela", "↑ Crescente", "↓ Decrescente"]
+                ord_x_ant = cfg.get("ordenacao_eixo_x") or "Ordem da tabela"
+                idx_ox = op_ord_x.index(ord_x_ant) if ord_x_ant in op_ord_x else 0
+                novo_ord_x = x_c2.selectbox("↕️ Ordenar Eixo X", options=op_ord_x, index=idx_ox, key=f"graf_ord_x_{gseq}")
+                if novo_ord_x != ord_x_ant:
+                    cfg["ordenacao_eixo_x"] = novo_ord_x
+                    if novo_ord_x != "Ordem da tabela":
+                        for s_item in (cfg.get("series") or []):
+                            s_item["ordem"] = "—"
+                        cfg["ordenacao_grafico"] = "Ordem da tabela"
+                        st.session_state["config_grafico"] = cfg
+                        _limpar_widgets_estado_estudio(apenas_grafico=True)
+                        st.session_state["_graf_wseq"] = wseq + 1
+                        st.rerun()
+
+                cfg["pos_eixo_x"] = x_c3.radio(
+                    "Posição do Eixo X",
+                    options=["Embaixo", "Em cima"],
+                    index=0 if cfg.get("pos_eixo_x", "Embaixo") != "Em cima" else 1,
+                    horizontal=True,
+                    key=f"graf_pos_x_{gseq}",
+                )
+
+                # Bloco Eixos Y / Séries (Botões + Posição Y + Ordem individual por série)
                 series_at = cfg.get("series") or []
                 if eh_painel_lateral:
                     b_add, b_rem = st.columns(2)
-                    col_ord_wrap = st.container()
+                    y_pos_wrap = st.container()
                 else:
-                    col_ser_add, col_ord_wrap = st.columns([2, 2], vertical_alignment="bottom")
+                    col_ser_add, y_pos_wrap = st.columns([2.2, 2], vertical_alignment="bottom")
                     with col_ser_add:
                         b_add, b_rem = st.columns(2)
 
@@ -3586,16 +3649,13 @@ def renderizar_estudio_grafico() -> None:
                     st.session_state["_graf_painel_add_serie"] = False
                     st.rerun()
 
-                with col_ord_wrap:
-                    op_ord_g = ["Ordem da tabela", "Decrescente (Maior → Menor)", "Crescente (Menor → Maior)"]
-                    idx_og = op_ord_g.index(cfg.get("ordenacao_grafico")) if cfg.get("ordenacao_grafico") in op_ord_g else 0
-                    cfg["ordenacao_grafico"] = st.radio(
-                        "↕️ Ordenação do Gráfico",
-                        options=op_ord_g,
-                        index=idx_og,
-                        format_func=lambda v: "Ordem da tabela" if v == "Ordem da tabela" else ("↓ Decrescente" if v.startswith("Decrescente") else "↑ Crescente"),
+                with y_pos_wrap:
+                    cfg["pos_eixo_y"] = st.radio(
+                        "Posição do Eixo Y",
+                        options=["Esquerdo", "Direito"],
+                        index=0 if cfg.get("pos_eixo_y", "Esquerdo") != "Direito" else 1,
                         horizontal=True,
-                        key=f"graf_ord_dir_{gseq}",
+                        key=f"graf_pos_y_{gseq}",
                     )
 
                 if st.session_state.get("_graf_painel_add_serie"):
@@ -3619,6 +3679,7 @@ def renderizar_estudio_grafico() -> None:
                                     "coluna": prox,
                                     "tipo": "Linhas",
                                     "eixo_y": "Esquerdo",
+                                    "ordem": "—",
                                     "cor": pal[len(series_at) % len(pal)],
                                 }
                             )
@@ -3674,21 +3735,49 @@ def renderizar_estudio_grafico() -> None:
                     "Histograma",
                     "Heatmap",
                 ]
+                op_ord_s = ["—", "↓ Decrescente", "↑ Crescente"]
 
                 novas_series = []
+                ord_alterada_idx = None
+                ord_alterada_val = "—"
                 for idx_s, s in enumerate(series_at):
                     if eh_painel_lateral:
-                        sc1, sc2 = st.columns([2, 1.6], vertical_alignment="bottom")
-                        sc3, sc4 = st.columns([1.6, 0.9], vertical_alignment="bottom")
+                        sc1, sc2 = st.columns([1.9, 1.5], vertical_alignment="bottom")
+                        sc3, sc4, sc5 = st.columns([1.3, 1.1, 0.7], vertical_alignment="bottom")
                     else:
-                        sc1, sc2, sc3, sc4 = st.columns([2.2, 2, 1.3, 0.8], vertical_alignment="bottom")
+                        sc1, sc2, sc3, sc4, sc5 = st.columns([2.0, 1.65, 1.25, 1.1, 0.7], vertical_alignment="bottom")
                     idx_c = col_keys.index(s["coluna"]) if s.get("coluna") in col_keys else 0
                     c_sel = sc1.selectbox(f"Série {idx_s + 1} (Y)", options=col_keys, index=idx_c, format_func=lambda k: col_map[k]["label"], key=f"ser_col_{idx_s}_{gseq}")
                     idx_t = tipos_disponiveis.index(s["tipo"]) if s.get("tipo") in tipos_disponiveis else 0
                     t_sel = sc2.selectbox(f"Tipo {idx_s + 1}", options=tipos_disponiveis, index=idx_t, key=f"ser_tipo_{idx_s}_{gseq}")
-                    e_sel = sc3.selectbox(f"Eixo {idx_s + 1}", options=["Esquerdo", "Direito"], index=0 if s.get("eixo_y") != "Direito" else 1, key=f"ser_eixo_{idx_s}_{gseq}")
-                    cor_sel = sc4.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}_{gseq}")
-                    novas_series.append({"coluna": c_sel, "tipo": t_sel, "eixo_y": e_sel, "cor": cor_sel})
+
+                    ord_s_ant = s.get("ordem") or "—"
+                    if ord_s_ant == "—" and idx_s == 0 and (cfg.get("ordenacao_eixo_x") or "Ordem da tabela") == "Ordem da tabela":
+                        if cfg.get("ordenacao_grafico") == "Decrescente (Maior → Menor)":
+                            ord_s_ant = "↓ Decrescente"
+                        elif cfg.get("ordenacao_grafico") == "Crescente (Menor → Maior)":
+                            ord_s_ant = "↑ Crescente"
+                    idx_os = op_ord_s.index(ord_s_ant) if ord_s_ant in op_ord_s else 0
+                    o_sel = sc3.selectbox(f"Ordem {idx_s + 1}", options=op_ord_s, index=idx_os, key=f"ser_ord_{idx_s}_{gseq}")
+                    if o_sel != (s.get("ordem") or "—") and o_sel != "—":
+                        ord_alterada_idx = idx_s
+                        ord_alterada_val = o_sel
+
+                    e_sel = sc4.selectbox(f"Eixo {idx_s + 1}", options=["Esquerdo", "Direito"], index=0 if s.get("eixo_y") != "Direito" else 1, key=f"ser_eixo_{idx_s}_{gseq}")
+                    cor_sel = sc5.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}_{gseq}")
+                    novas_series.append({"coluna": c_sel, "tipo": t_sel, "ordem": o_sel, "eixo_y": e_sel, "cor": cor_sel})
+
+                if ord_alterada_idx is not None:
+                    for i_ns, s_ns in enumerate(novas_series):
+                        s_ns["ordem"] = ord_alterada_val if i_ns == ord_alterada_idx else "—"
+                    cfg["series"] = novas_series
+                    cfg["ordenacao_eixo_x"] = "Ordem da tabela"
+                    cfg["ordenacao_grafico"] = "Ordem da tabela"
+                    st.session_state["config_grafico"] = cfg
+                    _limpar_widgets_estado_estudio(apenas_grafico=True)
+                    st.session_state["_graf_wseq"] = wseq + 1
+                    st.rerun()
+
                 cfg["series"] = novas_series
 
                 cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
@@ -3724,22 +3813,6 @@ def renderizar_estudio_grafico() -> None:
                     step=50,
                     key=f"graf_largura_{gseq}",
                     help="0 usa 100% da largura da tela. Valores maiores habilitam rolagem horizontal no gráfico (ótimo para 190+ países).",
-                )
-
-                pe1, pe2 = st.columns(2, vertical_alignment="center")
-                cfg["pos_eixo_x"] = pe1.radio(
-                    "Posição do Eixo X",
-                    options=["Embaixo", "Em cima"],
-                    index=0 if cfg.get("pos_eixo_x", "Embaixo") != "Em cima" else 1,
-                    horizontal=True,
-                    key=f"graf_pos_x_{gseq}",
-                )
-                cfg["pos_eixo_y"] = pe2.radio(
-                    "Posição do Eixo Y",
-                    options=["Esquerdo", "Direito"],
-                    index=0 if cfg.get("pos_eixo_y", "Esquerdo") != "Direito" else 1,
-                    horizontal=True,
-                    key=f"graf_pos_y_{gseq}",
                 )
 
                 tgs = st.columns(3 if eh_painel_lateral else 6)
