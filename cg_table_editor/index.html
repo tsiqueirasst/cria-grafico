@@ -382,6 +382,13 @@
     return /\b(quad(?:rilh[oõ]es|rilh[aã]o)?|tri(?:lh[oõ]es|lh[aã]o)?|bi(?:lh[oõ]es|lh[aã]o)?|mi(?:lh[oõ]es|lh[aã]o)?|mil|k|m|b|t)\b/i.test(String(un || ""));
   }
 
+  function ehColunaAno(col) {
+    if (!col) return false;
+    if (col.type === "date") return true;
+    var txt = String((col.key || "") + " " + (col.label || "")).toLowerCase();
+    return /\b(ano|anos|year|years|exercicio|safra)\b/.test(txt);
+  }
+
   function formatCellDisplay(val, col) {
     if (val === null || val === undefined || val === "") return "";
     var tp = (col && col.type) || "text";
@@ -389,6 +396,9 @@
     if (tp === "number" || tp === "currency" || tp === "percent") {
       var num = Number(val);
       if (!isNaN(num)) {
+        if (ehColunaAno(col) && !un) {
+          return Math.abs(num - Math.round(num)) < 1e-6 ? String(Math.round(num)) : String(val);
+        }
         if (tp === "percent") return formatNumClean(num) + "%";
         if (temEscalaExplicita(un)) {
           var sFix = formatNumClean(num);
