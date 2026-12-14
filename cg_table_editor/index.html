@@ -296,6 +296,7 @@
     <div class="cg-footer-btns">
       <button type="button" id="btnAddRow" class="btn-add-row">➕ Adicionar Linha</button>
       <button type="button" id="btnAddCol" class="btn-add-row">➕ Adicionar Coluna</button>
+      <span id="edRowCount" class="ed-hint" style="font-weight:700;color:#7DD3FC;"></span>
     </div>
     <span class="ed-hint">💡 <b>Arraste</b> colunas (<b>⋮⋮</b>) ou linhas (<b>⋮⋮</b>) para reordenar • <b>2 cliques</b> para editar • <b>✏️</b> tipo/unidade • <b>✖</b> remover</span>
   </div>
@@ -689,6 +690,9 @@
       edTbody.appendChild(tr);
     });
 
+    var rcEl = document.getElementById("edRowCount");
+    if (rcEl) rcEl.textContent = "📋 " + state.dados.length + " registro(s) exibido(s)";
+
     requestAnimationFrame(function () {
       syncScrollWidth();
       updateHeight();
@@ -696,7 +700,7 @@
   }
 
   btnAddRow.addEventListener("click", function () {
-    var nova = {};
+    var nova = { _cg_rid: "new_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7) };
     state.colunas.forEach(function (c) {
       nova[c.key] = (c.type === "number" || c.type === "currency" || c.type === "percent") ? 0 : "";
     });
