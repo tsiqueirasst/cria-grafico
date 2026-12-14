@@ -41,12 +41,12 @@ CSS_GLOBAL = """
         max-width: 1440px;
     }
     .cg-header-card {
-        background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.92));
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        border-radius: 14px;
+        background: linear-gradient(180deg, rgba(13, 27, 62, 0.95), rgba(8, 16, 36, 0.96));
+        border: 1px solid rgba(59, 130, 246, 0.52);
+        border-radius: 12px;
         padding: 16px 20px;
         margin-bottom: 14px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 6px 22px rgba(2, 6, 23, 0.48);
     }
     .cg-kpi-card {
         background: rgba(17, 24, 39, 0.88);
@@ -117,6 +117,52 @@ CSS_GLOBAL = """
     }
     .dvn-scroller::-webkit-scrollbar-thumb:hover {
         background: rgba(56, 189, 248, 0.75) !important;
+    }
+    /* Blocos (st.expander) no estilo azul com título centralizado */
+    div[data-testid="stExpander"] {
+        border: 1px solid rgba(59, 130, 246, 0.55) !important;
+        border-radius: 12px !important;
+        background: linear-gradient(180deg, rgba(10, 20, 44, 0.94), rgba(7, 13, 28, 0.96)) !important;
+        box-shadow: 0 6px 20px rgba(2, 6, 23, 0.45);
+        overflow: hidden;
+    }
+    div[data-testid="stExpander"] > details {
+        border: none !important;
+        background: transparent !important;
+    }
+    div[data-testid="stExpander"] > details > summary {
+        display: flex !important;
+        align-items: center !important;
+        background: linear-gradient(180deg, rgba(15, 33, 74, 0.92), rgba(10, 22, 50, 0.95)) !important;
+        padding: 0.72rem 1rem !important;
+        min-height: 46px;
+        transition: background 0.15s ease;
+    }
+    div[data-testid="stExpander"] > details > summary:hover {
+        background: linear-gradient(180deg, rgba(22, 46, 102, 0.96), rgba(14, 30, 68, 0.96)) !important;
+    }
+    div[data-testid="stExpander"] > details[open] > summary {
+        border-bottom: 1px solid rgba(59, 130, 246, 0.30) !important;
+    }
+    div[data-testid="stExpander"] > details > summary > :last-child {
+        flex: 1 1 auto !important;
+        text-align: center !important;
+        padding-right: 24px;
+    }
+    div[data-testid="stExpander"] > details > summary [data-testid="stMarkdownContainer"] {
+        width: 100% !important;
+        text-align: center !important;
+    }
+    div[data-testid="stExpander"] > details > summary [data-testid="stMarkdownContainer"] p {
+        text-align: center !important;
+        font-weight: 600 !important;
+        color: #F8FAFC !important;
+        margin: 0 !important;
+    }
+    /* Expanders internos um pouco mais sutis para hierarquia visual limpa */
+    div[data-testid="stExpander"] div[data-testid="stExpander"] {
+        border-color: rgba(59, 130, 246, 0.38) !important;
+        box-shadow: 0 3px 12px rgba(2, 6, 23, 0.32);
     }
     @media (max-width: 768px) {
         .block-container {
@@ -936,6 +982,7 @@ def inicializar_estado() -> None:
         "projeto_atual_id": None,
         "lista_projetos": [],
         "projetos_carregados_flag": False,
+        "mostrar_renomear_proj": False,
         "ultimo_pedido_ia": "",
         "ultimo_tema_ia": "",
     }
@@ -1713,14 +1760,40 @@ def construir_figura_plotly(
     else:
         hover_mode = "x unified"
 
+    titulo_texto = str(cfg.get("titulo_grafico") or estudio.get("titulo") or "").strip()
+    if tipo_principal in ("Pizza", "Rosca"):
+        legend_cfg = dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5)
+        pad_legenda = 16
+        margem_topo = 56
+        margem_baixo = 48
+        altura_final = altura
+    else:
+        qtd_series_leg = max(1, len(fig.data))
+        linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
+        pad_legenda = 18 + linhas_leg_est * 24
+        margem_topo = 46 + pad_legenda
+        margem_baixo = 28
+        altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
+        legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
+
     fig.update_layout(
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(15, 23, 42, 0.35)",
-        title=dict(text=cfg.get("titulo_grafico") or estudio.get("titulo") or "", font=dict(size=17)),
-        height=altura,
-        margin=dict(l=16, r=16, t=56, b=24),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        title=dict(
+            text=titulo_texto,
+            font=dict(size=17),
+            x=0.0,
+            xanchor="left",
+            y=0.98,
+            yref="container",
+            yanchor="top",
+            automargin=True,
+            pad=dict(t=6, b=pad_legenda),
+        ),
+        height=altura_final,
+        margin=dict(l=16, r=16, t=margem_topo, b=margem_baixo),
+        legend=legend_cfg,
         dragmode=False if modo_rolagem_celular else "zoom",
         hovermode=hover_mode,
         transition_duration=0,
@@ -1757,7 +1830,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
     cols_num = [c["key"] for c in colunas if c["type"] in ("number", "currency", "percent")]
 
     # Barra sempre visível de Busca + Ordenação (Crescente / Decrescente)
-    c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1.3])
+    c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1.3], vertical_alignment="bottom")
     busca_txt = c_busca.text_input("🔎 Busca rápida na tabela", placeholder="Digite para filtrar qualquer palavra...", key="flt_busca_geral")
 
     ord_atual = st.session_state.get("ordenacao_atual") or {}
@@ -1858,6 +1931,8 @@ def renderizar_secao_tabela_e_kpis() -> None:
     with k4:
         st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Média</div><div class="cg-kpi-val" style="color:#38BDF8">{v_med}</div></div>', unsafe_allow_html=True)
 
+    st.markdown('<div style="height: 14px;"></div>', unsafe_allow_html=True)
+
     with st.expander("📚 Fontes e Data de Referência"):
         st.write(f"**Data / Período de Referência:** {est.get('data_referencia') or 'Não informada'}")
         fontes = est.get("fontes") or []
@@ -1867,7 +1942,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         else:
             st.caption("Nenhuma fonte listada para este conjunto de dados.")
 
-    col_t1, col_t2 = st.columns([3, 1])
+    col_t1, col_t2 = st.columns([3, 1], vertical_alignment="center")
     with col_t1:
         st.subheader("📋 Tabela Interativa")
     with col_t2:
@@ -2006,7 +2081,7 @@ def renderizar_estudio_grafico() -> None:
         df_fonte = pd.DataFrame(est.get("dados") or [])
 
     with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
-        c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4])
+        c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4], vertical_alignment="bottom")
         cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key="graf_titulo")
 
         idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
@@ -2028,7 +2103,7 @@ def renderizar_estudio_grafico() -> None:
             registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
 
         series_at = cfg.get("series") or []
-        col_ser_add, col_ord_graf = st.columns([2, 2])
+        col_ser_add, col_ord_graf = st.columns([2, 2], vertical_alignment="bottom")
         with col_ser_add:
             b_add, b_rem = st.columns(2)
             if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
@@ -2075,7 +2150,7 @@ def renderizar_estudio_grafico() -> None:
 
         novas_series = []
         for idx_s, s in enumerate(series_at):
-            sc1, sc2, sc3, sc4 = st.columns([2.2, 2, 1.3, 0.8])
+            sc1, sc2, sc3, sc4 = st.columns([2.2, 2, 1.3, 0.8], vertical_alignment="bottom")
             idx_c = col_keys.index(s["coluna"]) if s.get("coluna") in col_keys else 0
             c_sel = sc1.selectbox(f"Série {idx_s + 1} (Y)", options=col_keys, index=idx_c, format_func=lambda k: col_map[k]["label"], key=f"ser_col_{idx_s}")
             idx_t = tipos_disponiveis.index(s["tipo"]) if s.get("tipo") in tipos_disponiveis else 0
@@ -2086,7 +2161,7 @@ def renderizar_estudio_grafico() -> None:
         cfg["series"] = novas_series
 
         cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
-        f_g1, f_g2, f_g3 = st.columns([2.5, 1.2, 1.2])
+        f_g1, f_g2, f_g3 = st.columns([2.5, 1.2, 1.2], vertical_alignment="bottom")
         if len(cats_unicas) <= 150:
             cfg["filtro_categorias"] = f_g1.multiselect(
                 "Filtrar itens/categorias no gráfico (opcional)",
@@ -2326,7 +2401,7 @@ def renderizar_app_principal() -> None:
     if not eh_local:
         projetos = carregar_lista_projetos_usuario(forcar=False)
         with st.expander(f"💾 Meus Projetos Salvos na Nuvem ({len(projetos)})", expanded=False):
-            p_c1, p_c2, p_c3 = st.columns([2.2, 1.2, 1.2])
+            p_c1, p_c2, p_c3 = st.columns([2.2, 1.2, 1.2], vertical_alignment="bottom")
             est_at = st.session_state.get("estudio_atual")
             nome_save = p_c1.text_input(
                 "Nome para salvar",
@@ -2350,28 +2425,47 @@ def renderizar_app_principal() -> None:
                 st.caption("Você ainda não tem projetos salvos na sua conta.")
             else:
                 op_proj = {p["id"]: f"{p['titulo']} ({str(p.get('updated_at', ''))[:10]})" for p in projetos}
-                l1, l2, l3, l4 = st.columns([2.6, 1, 1.4, 1])
+                l1, l2, l3, l4 = st.columns([2.6, 1, 1, 1], vertical_alignment="bottom")
                 sel_id = l1.selectbox(
                     "Selecione um projeto salvo",
                     options=list(op_proj.keys()),
                     format_func=lambda pid: op_proj[pid],
                     key="sel_proj_nuvem",
                 )
-                if l2.button("📂 Abrir", use_container_width=True):
+                if l2.button("📂 Abrir", use_container_width=True, key="btn_abrir_proj_nuvem"):
+                    st.session_state["mostrar_renomear_proj"] = False
                     ok, msg = carregar_projeto_supabase(sel_id)
                     st.toast(msg, icon="📂" if ok else "⚠️")
                     if ok:
                         st.rerun()
-                novo_nome_ren = l3.text_input("Novo nome", label_visibility="collapsed", placeholder="Novo nome...", key="inp_renomear_proj")
-                if l3.button("✏️ Renomear", use_container_width=True):
-                    ok, msg = renomear_projeto_supabase(sel_id, novo_nome_ren)
-                    st.toast(msg, icon="✏️" if ok else "⚠️")
-                    if ok:
-                        st.rerun()
-                if l4.button("🗑️ Excluir", use_container_width=True):
+                if l3.button("✏️ Renomear", use_container_width=True, key="btn_toggle_ren_proj"):
+                    st.session_state["mostrar_renomear_proj"] = not st.session_state.get("mostrar_renomear_proj", False)
+                    st.rerun()
+                if l4.button("🗑️ Excluir", use_container_width=True, key="btn_excluir_proj_nuvem"):
+                    st.session_state["mostrar_renomear_proj"] = False
                     ok, msg = excluir_projeto_supabase(sel_id)
                     st.toast(msg, icon="🗑️" if ok else "⚠️")
                     if ok:
+                        st.rerun()
+
+                if st.session_state.get("mostrar_renomear_proj"):
+                    proj_sel_obj = next((p for p in projetos if p["id"] == sel_id), None)
+                    titulo_atual_p = proj_sel_obj["titulo"] if proj_sel_obj else ""
+                    rc1, rc2, rc3 = st.columns([2.8, 1.1, 1.1], vertical_alignment="bottom")
+                    novo_nome_ren = rc1.text_input(
+                        "Novo nome para o projeto",
+                        value=titulo_atual_p,
+                        placeholder="Digite o novo nome...",
+                        key=f"inp_renomear_proj_{sel_id}",
+                    )
+                    if rc2.button("✅ Salvar Nome", type="primary", use_container_width=True, key="btn_conf_ren_proj"):
+                        ok, msg = renomear_projeto_supabase(sel_id, novo_nome_ren)
+                        st.toast(msg, icon="✏️" if ok else "⚠️")
+                        if ok:
+                            st.session_state["mostrar_renomear_proj"] = False
+                            st.rerun()
+                    if rc3.button("✖️ Cancelar", use_container_width=True, key="btn_canc_ren_proj"):
+                        st.session_state["mostrar_renomear_proj"] = False
                         st.rerun()
 
     with st.expander("🤖 Criar com IA / Pedir Alterações (Google AI Studio + Tampermonkey)", expanded=not bool(st.session_state.get("estudio_atual"))):
