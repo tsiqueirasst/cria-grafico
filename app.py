@@ -2494,7 +2494,14 @@ def renderizar_estudio_grafico() -> None:
             with col_ord_graf:
                 op_ord_g = ["Ordem da tabela", "Decrescente (Maior → Menor)", "Crescente (Menor → Maior)"]
                 idx_og = op_ord_g.index(cfg.get("ordenacao_grafico")) if cfg.get("ordenacao_grafico") in op_ord_g else 0
-                cfg["ordenacao_grafico"] = st.selectbox("↕️ Ordenação do Gráfico", options=op_ord_g, index=idx_og, key="graf_ord_dir")
+                cfg["ordenacao_grafico"] = st.radio(
+                    "↕️ Ordenação do Gráfico",
+                    options=op_ord_g,
+                    index=idx_og,
+                    format_func=lambda v: "Ordem da tabela" if v == "Ordem da tabela" else ("↓ Decrescente" if v.startswith("Decrescente") else "↑ Crescente"),
+                    horizontal=True,
+                    key="graf_ord_dir",
+                )
 
             if st.session_state.get("_graf_painel_add_serie"):
                 a_c1, a_c2, a_c3 = st.columns([2, 1.2, 1.2], vertical_alignment="bottom")
