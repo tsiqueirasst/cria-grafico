@@ -354,7 +354,20 @@ def registrar_sessao_ativa(
 
 
 def sincronizar_cookie_browser_js() -> None:
-    """Grava ou limpa a sessão no localStorage (componente bidirecional) e cookie."""
+    """Grava ou limpa a sessão e o projeto ativo no localStorage (componente bidirecional) e cookie."""
+    op_proj = st.session_state.pop("_proj_sync_op", None)
+    if op_proj and _cg_auth_storage_comp is not None:
+        seq_p = st.session_state.get("_proj_sync_seq", 1) + 1
+        st.session_state["_proj_sync_seq"] = seq_p
+        _cg_auth_storage_comp(
+            op="set_proj" if (op_proj[0] == "set_proj" and op_proj[1]) else "clear_proj",
+            rt="",
+            sid="",
+            proj=str(op_proj[1] or ""),
+            seq=seq_p,
+            key="cg_proj_sync_writer",
+        )
+
     op = st.session_state.pop("_cookie_sync_op", None)
     if not op:
         return
@@ -464,6 +477,8 @@ def restaurar_sessao_persistente() -> bool:
         return True
 
     st.session_state["_ls_auth_checked"] = True
+    if isinstance(res_ls, dict) and res_ls.get("proj"):
+        st.session_state["_ls_last_proj_id"] = str(res_ls.get("proj") or "").strip()
     if not isinstance(res_ls, dict) or not res_ls.get("found"):
         return False
 
@@ -680,8 +695,15 @@ def fazer_logout() -> None:
         "projetos_carregados_flag",
         "projeto_atual_id",
         "oauth_google_url_cache",
+        "_ls_last_proj_id",
+        "_proj_auto_restored",
+        "_ls_proj_checked",
     ]:
         st.session_state.pop(k, None)
+    try:
+        st.query_params.pop("proj", None)
+    except Exception:
+        pass
     st.session_state["_just_logged_out"] = True
     st.session_state["_ls_auth_checked"] = True
     st.session_state["_cookie_sync_op"] = ("clear", "", "")
@@ -691,6 +713,61 @@ def fazer_logout() -> None:
 # ==============================================================================
 # 3. PERSISTÊNCIA EM BANCO DE DADOS (ISOLADA POR USUÁRIO / RLS)
 # ==============================================================================
+def definir_projeto_ativo_persistente(proj_id: Optional[str]) -> None:
+    if proj_id:
+        pid = str(proj_id).strip()
+        st.session_state["projeto_atual_id"] = pid
+        st.session_state["_ls_last_proj_id"] = pid
+        st.session_state["_proj_sync_op"] = ("set_proj", pid)
+        try:
+            st.query_params["proj"] = pid
+        except Exception:
+            pass
+    else:
+        st.session_state["projeto_atual_id"] = None
+        st.session_state["_ls_last_proj_id"] = ""
+        st.session_state["_proj_sync_op"] = ("clear_proj", "")
+        try:
+            st.query_params.pop("proj", None)
+        except Exception:
+            pass
+
+
+def restaurar_projeto_ao_recarregar() -> bool:
+    """Reabre automaticamente o projeto ativo após F5 / atualização da página."""
+    if st.session_state.get("estudio_atual") or st.session_state.get("_proj_auto_restored"):
+        return False
+    auth_u = st.session_state.get("auth_user") or {}
+    if not auth_u or auth_u.get("modo_local"):
+        st.session_state["_proj_auto_restored"] = True
+        return False
+
+    proj_alvo = ""
+    try:
+        proj_alvo = str(st.query_params.get("proj") or "").strip()
+    except Exception:
+        pass
+
+    if not proj_alvo:
+        proj_alvo = str(st.session_state.get("_ls_last_proj_id") or "").strip()
+
+    if not proj_alvo and _cg_auth_storage_comp is not None and not st.session_state.get("_ls_proj_checked"):
+        res_p = _cg_auth_storage_comp(op="read", rt="", sid="", seq=2, key="cg_proj_read_bridge")
+        if res_p is None:
+            st.info("🔄 Restaurando último projeto ativo...")
+            return True
+        st.session_state["_ls_proj_checked"] = True
+        if isinstance(res_p, dict) and res_p.get("proj"):
+            proj_alvo = str(res_p.get("proj") or "").strip()
+
+    st.session_state["_proj_auto_restored"] = True
+    if proj_alvo:
+        ok, _ = carregar_projeto_supabase(proj_alvo)
+        if not ok:
+            definir_projeto_ativo_persistente(None)
+    return False
+
+
 def carregar_lista_projetos_usuario(forcar: bool = False) -> List[Dict[str, Any]]:
     if not forcar and st.session_state.get("projetos_carregados_flag"):
         return st.session_state.get("lista_projetos", [])
@@ -763,12 +840,13 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
                 .execute()
             )
             if res.data:
+                definir_projeto_ativo_persistente(proj_id)
                 st.session_state["_projeto_alterado_nao_salvo"] = False
                 carregar_lista_projetos_usuario(forcar=True)
                 return True, f"Projeto '{titulo_final}' atualizado na nuvem!"
         res = client.table("estudios_salvos").insert(payload).execute()
         if res.data:
-            st.session_state["projeto_atual_id"] = res.data[0]["id"]
+            definir_projeto_ativo_persistente(res.data[0]["id"])
             st.session_state["_projeto_alterado_nao_salvo"] = False
             carregar_lista_projetos_usuario(forcar=True)
             return True, f"Projeto '{titulo_final}' salvo na sua conta!"
@@ -809,7 +887,7 @@ def carregar_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
             limpar_changelog=True,
             incrementar_seq=True,
         )
-        st.session_state["projeto_atual_id"] = reg["id"]
+        definir_projeto_ativo_persistente(reg["id"])
         st.session_state["_projeto_alterado_nao_salvo"] = False
         return True, f"Projeto '{reg.get('titulo')}' carregado!"
     except Exception as exc:
@@ -839,7 +917,7 @@ def excluir_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
     try:
         client.table("estudios_salvos").delete().eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
         if st.session_state.get("projeto_atual_id") == proj_id:
-            st.session_state["projeto_atual_id"] = None
+            definir_projeto_ativo_persistente(None)
         carregar_lista_projetos_usuario(forcar=True)
         return True, "Projeto excluído."
     except Exception as exc:
@@ -1349,7 +1427,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
         "conectar_lacunas": True,
         "range_slider": False,
         "modo_rolagem_celular": False,
-        "mostrar_todos_x": False,
+        "mostrar_todos_x": True,
         "altura": 480,
         "largura": 0,
         "modo_expandido": False,
@@ -1410,7 +1488,8 @@ def executar_novo_projeto_zero() -> None:
     salvar_snapshot_undo("Antes de iniciar novo projeto do zero")
     st.session_state["estudio_atual"] = None
     st.session_state["config_grafico"] = {}
-    st.session_state["projeto_atual_id"] = None
+    definir_projeto_ativo_persistente(None)
+    st.session_state["_proj_auto_restored"] = True
     st.session_state["changelog_usuario"] = []
     st.session_state["filtros_ativos_resumo"] = {}
     st.session_state["_filtros_dif_ativos"] = {}
@@ -2113,6 +2192,10 @@ def construir_figura_plotly(
         if av:
             avisos.append(av)
         lbl = (col_map.get(s0["coluna"]) or {}).get("label", s0["coluna"])
+        cor_eixo_esq = s0.get("cor") or "#38BDF8"
+        lbl_eixo_esq = lbl
+        cor_eixo_dir = ""
+        lbl_eixo_dir = ""
         fig = go.Figure(
             data=[
                 go.Bar(
@@ -2120,7 +2203,7 @@ def construir_figura_plotly(
                     x=y_trans,
                     orientation="h",
                     name=lbl,
-                    marker_color=s0.get("cor", "#38BDF8"),
+                    marker_color=cor_eixo_esq,
                     text=y_trans.round(2) if mostrar_rotulos else None,
                     textposition="auto" if mostrar_rotulos else None,
                     hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
@@ -2133,6 +2216,10 @@ def construir_figura_plotly(
         fig = make_subplots(specs=[[{"secondary_y": usa_eixo_duplo}]])
         usar_webgl = len(df_plot) > 1000
         ranges_esquerdo: List[float] = []
+        cor_eixo_esq = ""
+        lbl_eixo_esq = ""
+        cor_eixo_dir = ""
+        lbl_eixo_dir = ""
 
         for idx, s in enumerate(series):
             col_y = s.get("coluna")
@@ -2151,9 +2238,16 @@ def construir_figura_plotly(
                 avisos.append(f"{lbl}: {av}")
 
             if not eixo_sec:
+                if not cor_eixo_esq:
+                    cor_eixo_esq = cor_s
+                    lbl_eixo_esq = lbl
                 max_abs = pd.to_numeric(y_trans, errors="coerce").abs().max()
                 if pd.notna(max_abs) and max_abs > 0:
                     ranges_esquerdo.append(float(max_abs))
+            else:
+                if not cor_eixo_dir:
+                    cor_eixo_dir = cor_s
+                    lbl_eixo_dir = lbl
 
             txt_lbl = y_trans.round(2) if mostrar_rotulos else None
 
@@ -2304,8 +2398,8 @@ def construir_figura_plotly(
     )
 
     eh_cartesiano = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
-    exibir_todos_x_final = mostrar_todos_x or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
-    exibir_todos_y_horiz = mostrar_todos_x or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
+    exibir_todos_x_final = bool(cfg.get("mostrar_todos_x", True)) or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
+    exibir_todos_y_horiz = bool(cfg.get("mostrar_todos_x", True)) or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
 
     if tipo_principal in ("Pizza", "Rosca"):
         legend_cfg = dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5)
@@ -2318,47 +2412,100 @@ def construir_figura_plotly(
         linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
         pad_legenda = 26 + linhas_leg_est * 24
         if side_x == "top":
-            legend_cfg = dict(orientation="h", yanchor="top", y=-0.10, xanchor="left", x=0)
-            margem_topo = 95 if (exibir_todos_x_final and not tem_barra_horiz) else 76
-            margem_baixo = 48 + linhas_leg_est * 22
+            legend_cfg = dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0)
+            margem_topo = 155 if (exibir_todos_x_final and not tem_barra_horiz) else 108
+            margem_baixo = 52 + linhas_leg_est * 22
         else:
             legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
-            margem_topo = 74 + pad_legenda
+            margem_topo = 78 + pad_legenda
             margem_baixo = 115 if (exibir_todos_x_final and not tem_barra_horiz) else 40
         altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
 
+    cats_lista = [str(v) for v in x_vals.tolist()]
     if eh_cartesiano:
         if tem_barra_horiz:
+            # Em Barras Horizontais: inverter Y (Direito) inverte as barras da direita para a esquerda;
+            # inverter X (Em cima) move o eixo de valores para cima e inverte a lista verticalmente.
+            cats_y = list(reversed(cats_lista)) if side_x == "top" else cats_lista
             fig.update_yaxes(
                 categoryorder="array",
-                categoryarray=[str(v) for v in x_vals.tolist()],
+                categoryarray=cats_y,
                 autorange="reversed",
                 side=side_y,
                 automargin=True,
             )
             if exibir_todos_y_horiz:
-                fig.update_yaxes(tickmode="linear", dtick=1, tickfont=dict(size=10))
-            fig.update_xaxes(side=side_x, automargin=True)
+                tam_f_y = 10 if altura >= qtd_plotada * 14 else 8
+                fig.update_yaxes(tickmode="linear", dtick=1, tickfont=dict(size=tam_f_y))
+
+            xk_args: Dict[str, Any] = dict(
+                side=side_x,
+                automargin=True,
+                autorange=("reversed" if side_y == "right" else True),
+            )
+            if "cor_eixo_esq" in locals() and cor_eixo_esq:
+                xk_args.update(
+                    title_text=lbl_eixo_esq,
+                    title_font=dict(color=cor_eixo_esq, size=12),
+                    tickfont=dict(color=cor_eixo_esq),
+                    linecolor=cor_eixo_esq,
+                    showline=True,
+                )
+            fig.update_xaxes(**xk_args)
         else:
+            # Em Barras Verticais: inverter X (Em cima) faz as barras crescerem de cima para baixo;
+            # inverter Y (Direito) move o eixo Y para a direita e inverte a ordem horizontal das barras.
+            cats_x = list(reversed(cats_lista)) if side_y == "right" else cats_lista
             fig.update_xaxes(
                 categoryorder="array",
-                categoryarray=[str(v) for v in x_vals.tolist()],
+                categoryarray=cats_x,
                 side=side_x,
                 automargin=True,
             )
             if exibir_todos_x_final:
+                tam_f_x = 10 if (largura > 0 and largura >= qtd_plotada * 16) else (8 if qtd_plotada > 90 else 9)
                 fig.update_xaxes(
                     tickmode="linear",
                     dtick=1,
-                    tickangle=(-70 if side_x == "bottom" else -55),
-                    tickfont=dict(size=10),
+                    tickangle=(-90 if (largura == 0 and qtd_plotada > 80) else (-70 if side_x == "bottom" else -55)),
+                    tickfont=dict(size=tam_f_x),
                 )
-            usa_sec_y = (tipo_principal not in ("Barras Horizontais",)) and ((escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series))
+
+            usa_sec_y = (escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series)
+            y_rev_kw = {"autorange": "reversed"} if side_x == "top" else {}
             if usa_sec_y:
-                fig.update_yaxes(side=side_y, secondary_y=False, automargin=True)
-                fig.update_yaxes(side=("left" if side_y == "right" else "right"), secondary_y=True, automargin=True)
+                y1_kw: Dict[str, Any] = dict(side=side_y, automargin=True, **y_rev_kw)
+                if "cor_eixo_esq" in locals() and cor_eixo_esq:
+                    y1_kw.update(
+                        title_text=lbl_eixo_esq,
+                        title_font=dict(color=cor_eixo_esq, size=12),
+                        tickfont=dict(color=cor_eixo_esq),
+                        linecolor=cor_eixo_esq,
+                        showline=True,
+                    )
+                fig.update_yaxes(secondary_y=False, **y1_kw)
+
+                y2_kw: Dict[str, Any] = dict(side=("left" if side_y == "right" else "right"), automargin=True, **y_rev_kw)
+                if "cor_eixo_dir" in locals() and cor_eixo_dir:
+                    y2_kw.update(
+                        title_text=lbl_eixo_dir,
+                        title_font=dict(color=cor_eixo_dir, size=12),
+                        tickfont=dict(color=cor_eixo_dir),
+                        linecolor=cor_eixo_dir,
+                        showline=True,
+                    )
+                fig.update_yaxes(secondary_y=True, **y2_kw)
             else:
-                fig.update_yaxes(side=side_y, automargin=True)
+                y1_kw = dict(side=side_y, automargin=True, **y_rev_kw)
+                if "cor_eixo_esq" in locals() and cor_eixo_esq:
+                    y1_kw.update(
+                        title_text=lbl_eixo_esq,
+                        title_font=dict(color=cor_eixo_esq, size=12),
+                        tickfont=dict(color=cor_eixo_esq),
+                        linecolor=cor_eixo_esq,
+                        showline=True,
+                    )
+                fig.update_yaxes(**y1_kw)
 
     layout_kwargs: Dict[str, Any] = dict(
         template="plotly_dark",
@@ -2369,11 +2516,11 @@ def construir_figura_plotly(
             font=dict(size=17),
             x=0.0,
             xanchor="left",
-            y=0.97,
+            y=0.985,
             yref="container",
             yanchor="top",
             automargin=True,
-            pad=dict(t=14, b=pad_legenda),
+            pad=dict(t=8, b=pad_legenda if side_x != "top" else 10),
         ),
         hoverlabel=dict(
             bgcolor="#0F172A",
@@ -2381,7 +2528,7 @@ def construir_figura_plotly(
             font=dict(color="#F8FAFC", size=12),
         ),
         height=altura_final,
-        margin=dict(l=16, r=16, t=margem_topo, b=margem_baixo),
+        margin=dict(l=24, r=24, t=margem_topo, b=margem_baixo),
         legend=legend_cfg,
         dragmode=False if (modo_rolagem_celular or largura > 0) else "zoom",
         hovermode=hover_mode,
@@ -3601,7 +3748,7 @@ def renderizar_estudio_grafico() -> None:
                 cfg["conectar_lacunas"] = tgs[2].toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key=f"graf_gaps_{gseq}")
                 cfg["range_slider"] = tgs[3 % len(tgs)].toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key=f"graf_rslider_{gseq}")
                 cfg["modo_rolagem_celular"] = tgs[4 % len(tgs)].toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key=f"graf_mobile_scroll_{gseq}")
-                cfg["mostrar_todos_x"] = tgs[5 % len(tgs)].toggle("📋 Mostrar todos os nomes", value=bool(cfg.get("mostrar_todos_x")), key=f"graf_todos_x_{gseq}")
+                cfg["mostrar_todos_x"] = tgs[5 % len(tgs)].toggle("📋 Mostrar todos os nomes", value=bool(cfg.get("mostrar_todos_x", True)), key=f"graf_todos_x_{gseq}")
 
         def _renderizar_area_grafico() -> None:
             fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
@@ -3808,6 +3955,8 @@ def renderizar_tela_login() -> None:
 # ==============================================================================
 def renderizar_app_principal() -> None:
     sincronizar_cookie_browser_js()
+    if restaurar_projeto_ao_recarregar():
+        return
 
     auth_user = st.session_state["auth_user"]
     eh_local = bool(auth_user.get("modo_local"))
