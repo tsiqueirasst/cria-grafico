@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import time
@@ -1235,7 +1236,7 @@ def extrair_moeda_e_sufixo(unidade: str) -> Tuple[str, str]:
 
 ESCALAS_UNIDADE: List[Tuple[str, str, float]] = [
     ("(Manter escala)", "__KEEP__", 0.0),
-    ("Sem escala / Auto (1)", "", 1.0),
+    ("Automático (tri, bi, mi, mil por valor)", "", 1.0),
     ("Mil (mil)", "mil", 1e3),
     ("Milhão (mi)", "mi", 1e6),
     ("Bilhão (bi)", "bi", 1e9),
@@ -1335,7 +1336,7 @@ def aplicar_troca_moeda_coluna(
         for r in est.get("dados") or []:
             v = r.get(col_key)
             if isinstance(v, (int, float)) and not isinstance(v, bool):
-                r[col_key] = round(float(v) * fator_total, 12)
+                r[col_key] = float(v) * fator_total
     return alterado
 
 
@@ -1613,8 +1614,9 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
      * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo apenas o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true).
      * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de registros inéditos, usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false na última etapa). Não repita "colunas", "sugestoes" nem registros já enviados.
    - Dica de economia de caracteres: compacte cada objeto de "dados" em uma única linha e use null para dados indisponíveis.
-4. REGRA DE MOEDA PADRÃO:
-   - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão (ex.: "R$", "R$ bi", "R$ mi"), salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
+4. REGRA DE MOEDA PADRÃO E ESCALA:
+   - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão, salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
+   - Sempre que possível, informe os valores numéricos completos na unidade base com `"unidade": "R$"` (ou `"US$"`, `"hab"`, etc.), para que o aplicativo abrevie automaticamente cada valor em `tri`, `bi`, `mi` ou `mil` conforme o tamanho do número.
 5. Em "grafico_padrao", deixe "top_n": 0 (0 = exibir TODOS os registros no gráfico por padrão).
 6. Siga exatamente este schema JSON:
 {
@@ -1915,8 +1917,11 @@ def formatar_numero_abreviado(num: float, casas: int = 2) -> Tuple[float, str]:
 
 def _fmt_num_ptbr(n: float) -> str:
     a = abs(n)
-    if 0 < a < 0.01:
-        dec = 4 if a >= 0.0001 else (8 if a >= 1e-8 else 12)
+    if a == 0:
+        return "0,00"
+    if a < 0.01:
+        exp = -int(math.floor(math.log10(a)))
+        dec = min(18, max(4, exp + 2))
         s = f"{n:,.{dec}f}".rstrip("0").rstrip(".")
     else:
         s = f"{n:,.2f}"
