@@ -978,11 +978,16 @@ Tipos aceitos para "tipo" da série: "Barras Verticais", "Barras Horizontais", "
 """.strip()
 
 
-def montar_prompt_criacao(tema: str, qtd_itens: int = 15) -> str:
+def montar_prompt_criacao(tema: str, qtd_itens: int = 0) -> str:
+    regra_qtd = (
+        "Quantidade de registros: traga TODOS os registros relevantes existentes para responder ao tema com completude (sem omitir itens importantes)."
+        if qtd_itens <= 0
+        else f"Quantidade exata/aproximada de registros/linhas principais: {qtd_itens} registros bem representativos."
+    )
     return (
         f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
         f"TEMA / OBJETIVO DO GRÁFICO: {tema.strip()}\n"
-        f"Quantidade sugerida de registros/linhas principais: cerca de {qtd_itens} registros bem representativos.\n\n"
+        f"{regra_qtd}\n\n"
         f"{CONTRATO_SCHEMA_PROMPT}"
     )
 
