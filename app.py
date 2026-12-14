@@ -709,7 +709,6 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
                     }
                 )
 
-    # Garantir que colunas numéricas tenham números reais ou None
     for c in colunas:
         k = c["key"]
         if c["type"] in ("number", "currency", "percent"):
@@ -1033,7 +1032,7 @@ def montar_prompt_alteracao(pedido: str) -> str:
 
 
 def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resumo: str, qtd_estimada: int) -> None:
-    """Renderiza componente HTML leve com mg-estudio-pr-data e lnk-ai-mg-estudio."""
+    """Renderiza componente HTML leve com cg-estudio-pr-data e lnk-ai-cg-estudio."""
     seq = st.session_state.get("bridge_seq", 1)
     sig_hash = hashlib.md5(f"{seq}|{modo_envio}|{prompt_texto[:250]}|{len(prompt_texto)}".encode("utf-8")).hexdigest()[:12]
 
@@ -1091,8 +1090,8 @@ def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resum
       </style>
     </head>
     <body>
-      <script id="mg-estudio-pr-data" type="application/json">{json_seguro}</script>
-      <a id="lnk-ai-mg-estudio" class="btn-ai" href="{url_ai}" target="_blank" rel="noopener noreferrer">{label_btn}</a>
+      <script id="cg-estudio-pr-data" type="application/json">{json_seguro}</script>
+      <a id="lnk-ai-cg-estudio" class="btn-ai" href="{url_ai}" target="_blank" rel="noopener noreferrer">{label_btn}</a>
     </body>
     </html>
     """
@@ -1132,7 +1131,7 @@ def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
         pref = unidade if unidade else "R$"
         return f"{pref} {num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     if tipo == "percent":
-        return f"{num:,.2f}%".replace(",", "X").replace(".", ",").replace("X", "%").replace("%", ".")
+        return f"{num:,.2f}%".replace(",", "X").replace(".", ",").replace("X", ".")
     suf = f" {unidade}" if unidade else ""
     if abs(num) >= 1000:
         return f"{num:,.2f}{suf}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -1251,7 +1250,6 @@ def construir_figura_plotly(
     tipos_series = [s.get("tipo", "Barras Verticais") for s in series]
     tipo_principal = tipos_series[0]
 
-    # Gráficos especiais (univariados / hierárquicos / matriciais)
     if tipo_principal in ("Pizza", "Rosca"):
         s0 = series[0]
         y_vals = pd.to_numeric(df_plot[s0["coluna"]], errors="coerce").fillna(0).clip(lower=0)
@@ -1373,7 +1371,6 @@ def construir_figura_plotly(
         )
         fig.update_yaxes(autorange="reversed")
     else:
-        # Gráfico cartesiano combinado (Barras + Linhas + Área + Dispersão + Bolhas + Eixo Duplo)
         usa_eixo_duplo = (escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series)
         fig = make_subplots(specs=[[{"secondary_y": usa_eixo_duplo}]])
         usar_webgl = len(df_plot) > 1000
@@ -1461,7 +1458,7 @@ def construir_figura_plotly(
                     ),
                     secondary_y=eixo_sec,
                 )
-            else:  # Linhas
+            else:
                 scatter_cls = go.Scattergl if usar_webgl else go.Scatter
                 fig.add_trace(
                     scatter_cls(
@@ -1536,7 +1533,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
     df_orig = df_orig[col_keys]
     col_map = {c["key"]: c for c in colunas}
 
-    # --- Filtros Sugeridos + Manuais ---
     sug_filtros = (est.get("sugestoes") or {}).get("filtros_sugeridos") or []
     cols_sug_keys = [f.get("coluna") for f in sug_filtros if isinstance(f, dict) and f.get("coluna") in col_keys]
     cols_texto = [c["key"] for c in colunas if c["type"] in ("text", "date")]
@@ -1588,7 +1584,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
             if nova_ord["coluna"]:
                 registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
 
-    # Aplicar filtros
     df_filtrado = df_orig.copy()
     for ck, sel in filtros_escolhidos.items():
         df_filtrado = df_filtrado[df_filtrado[ck].astype(str).isin(sel)]
@@ -1612,7 +1607,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
     }
     st.session_state["_df_filtrado_cache"] = df_filtrado
 
-    # --- KPIs respeitando filtros ativos ---
     kpi_col_sel = cols_num[0] if cols_num else None
     if len(cols_num) > 1:
         kpi_col_sel = st.selectbox(
@@ -1645,7 +1639,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
     with k4:
         st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Média</div><div class="cg-kpi-val" style="color:#38BDF8">{v_med}</div></div>', unsafe_allow_html=True)
 
-    # --- Fontes e Data de Referência ---
     with st.expander("📚 Fontes e Data de Referência"):
         st.write(f"**Data / Período de Referência:** {est.get('data_referencia') or 'Não informada'}")
         fontes = est.get("fontes") or []
@@ -1655,7 +1648,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
         else:
             st.caption("Nenhuma fonte listada para este conjunto de dados.")
 
-    # --- Alternar entre Visualização Congelada e Edição Direta ---
     col_t1, col_t2 = st.columns([3, 1])
     with col_t1:
         st.subheader("📋 Tabela Interativa")
@@ -1665,7 +1657,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
             st.session_state["modo_edicao_tabela"] = modo_ed
             st.rerun(scope="app")
 
-    # Configuração de colunas (1ª coluna congelada + formatação)
     column_cfg = {}
     for idx, c in enumerate(colunas):
         k = c["key"]
@@ -1710,7 +1701,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
             height=min(520, max(220, 48 + len(df_filtrado) * 35)),
         )
 
-    # --- Exportação da Tabela Filtrada e Ordenada ---
     with st.expander("⬇️ Exportar Dados (Tabela Filtrada & Backup Completo)"):
         e1, e2, e3 = st.columns(3)
         nome_arq = re.sub(r"[^a-zA-Z0-9_-]+", "_", est.get("titulo", "estudio")).strip("_") or "estudio"
@@ -1762,7 +1752,6 @@ def renderizar_estudio_grafico() -> None:
     st.divider()
     st.subheader("📈 Estúdio de Gráficos Personalizável")
 
-    # Presets / Visões alternativas da IA + Restaurar Padrão
     visoes_alt = (est.get("sugestoes") or {}).get("visoes_alternativas") or []
     btn_cols = st.columns(min(4, max(1, len(visoes_alt) + 1)))
     with btn_cols[0]:
@@ -1794,7 +1783,6 @@ def renderizar_estudio_grafico() -> None:
     if df_fonte is None or not isinstance(df_fonte, pd.DataFrame):
         df_fonte = pd.DataFrame(est.get("dados") or [])
 
-    # Controles principais do gráfico
     with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
         c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4])
         cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key="graf_titulo")
@@ -1817,9 +1805,8 @@ def renderizar_estudio_grafico() -> None:
             cfg["escala"] = nova_esc
             registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
 
-        # Gerenciamento de múltiplas séries no Eixo Y
         series_at = cfg.get("series") or []
-        col_ser_add, col_ser_info = st.columns([2, 3])
+        col_ser_add, _ = st.columns([2, 3])
         with col_ser_add:
             b_add, b_rem = st.columns(2)
             if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
@@ -1872,7 +1859,6 @@ def renderizar_estudio_grafico() -> None:
             novas_series.append({"coluna": c_sel, "tipo": t_sel, "eixo_y": e_sel, "cor": cor_sel})
         cfg["series"] = novas_series
 
-        # Filtro de categorias direto no gráfico + Top N + Toggles mobile
         cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
         f_g1, f_g2, f_g3 = st.columns([2.5, 1.2, 1.2])
         if len(cats_unicas) <= 150:
@@ -1972,7 +1958,6 @@ def renderizar_tela_login() -> None:
                 st.rerun()
             return
 
-        # Botão Google SSO (gera URL PKCE segura na sessão)
         if not st.session_state.get("oauth_google_url_cache"):
             st.session_state["oauth_google_url_cache"] = gerar_url_google_sso(url, key, redirect_url)
 
@@ -2080,7 +2065,6 @@ def renderizar_app_principal() -> None:
     auth_user = st.session_state["auth_user"]
     eh_local = bool(auth_user.get("modo_local"))
 
-    # Cabeçalho do usuário
     h1, h2 = st.columns([4, 1.2])
     with h1:
         est_at = st.session_state.get("estudio_atual")
@@ -2105,7 +2089,6 @@ def renderizar_app_principal() -> None:
                     st.toast("Última alteração desfeita!", icon="↩️")
                     st.rerun()
 
-    # --- Gerenciador de Projetos Salvos na Nuvem (Supabase) ---
     if not eh_local:
         projetos = carregar_lista_projetos_usuario(forcar=False)
         with st.expander(f"💾 Meus Projetos Salvos na Nuvem ({len(projetos)})", expanded=False):
@@ -2157,7 +2140,6 @@ def renderizar_app_principal() -> None:
                     if ok:
                         st.rerun()
 
-    # --- Assistente IA & Ponte Tampermonkey ---
     with st.expander("🤖 Criar com IA / Pedir Alterações (Google AI Studio + Tampermonkey)", expanded=not bool(st.session_state.get("estudio_atual"))):
         est_at = st.session_state.get("estudio_atual")
         if est_at:
@@ -2195,10 +2177,18 @@ def renderizar_app_principal() -> None:
             tema_novo = c_t1.text_input(
                 "Qual tema / gráfico você deseja criar?",
                 value=st.session_state.get("ultimo_tema_ia", ""),
-                placeholder="Ex: Maiores economias do mundo em PIB nominal e dívida/PIB em 2025",
+                placeholder="Ex: Todos os campeões de Major de Counter-Strike e quantos títulos cada time tem",
                 key="inp_tema_novo_ia",
             )
-            qtd_reg = c_t2.number_input("Qtd. registros", min_value=3, max_value=100, value=15, step=5, key="inp_qtd_novo_ia")
+            qtd_reg = c_t2.number_input(
+                "Qtd. registros (0 = todos)",
+                min_value=0,
+                max_value=10000,
+                value=0,
+                step=1,
+                key="inp_qtd_novo_ia",
+                help="Digite a quantidade desejada ou deixe 0 para trazer todos os registros relevantes.",
+            )
             st.session_state["ultimo_tema_ia"] = tema_novo
 
             tema_para_prompt = tema_novo.strip() or "Comparativo das 10 maiores empresas de tecnologia por valor de mercado e receita anual"
@@ -2207,7 +2197,7 @@ def renderizar_app_principal() -> None:
                 prompt_texto=prompt_novo,
                 modo_envio="novo",
                 tema_resumo=tema_para_prompt,
-                qtd_estimada=int(qtd_reg),
+                qtd_estimada=max(10, int(qtd_reg) if int(qtd_reg) > 0 else 25),
             )
 
         with aba_import:
@@ -2227,15 +2217,14 @@ def renderizar_app_principal() -> None:
                 except Exception as exc:
                     st.error(f"Erro ao ler arquivo JSON: {exc}")
 
-        # Caixa de entrada para o Tampermonkey (ou colagem manual no celular)
         st.markdown("---")
         json_colado = st.text_area(
-            "Cole aqui os dados para o Estúdio",
-            placeholder="Estúdio Livre: o Tampermonkey cola o JSON aqui automaticamente (ou cole manualmente no celular)...",
+            "Cole aqui o JSON do Estúdio de Gráficos",
+            placeholder="Estúdio de Gráficos: o Tampermonkey cola o JSON aqui automaticamente (ou cole manualmente no celular)...",
             height=105,
             key="ta_estudio_json",
         )
-        if st.button("Carregar Dados no Estúdio", type="primary", use_container_width=True, key="btn_carregar_estudio"):
+        if st.button("Carregar no Estúdio de Gráficos", type="primary", use_container_width=True, key="btn_carregar_estudio"):
             obj_parsed, err_msg = reparar_e_parsear_json(json_colado)
             if err_msg or obj_parsed is None:
                 st.error(err_msg or "JSON inválido.")
@@ -2249,7 +2238,6 @@ def renderizar_app_principal() -> None:
                 except Exception as exc:
                     st.error(f"Erro ao estruturar dados: {exc}")
 
-    # Se não houver dados ainda, oferece botão de exemplo rápido
     if not st.session_state.get("estudio_atual"):
         st.info("👆 Digite um tema acima e clique em **Abrir Google AI Studio e Gerar Dados ↗**, ou carregue um projeto de exemplo abaixo para explorar o estúdio agora.")
         if st.button("⚡ Carregar Exemplo Demonstrativo (Economias Globais)", use_container_width=False):
@@ -2311,7 +2299,6 @@ def renderizar_app_principal() -> None:
             st.rerun()
         return
 
-    # --- Gerenciador Manual de Colunas (Adicionar / Calculada / Renomear / Remover) ---
     est = st.session_state["estudio_atual"]
     colunas = est.get("colunas") or []
     col_keys = [c["key"] for c in colunas]
@@ -2461,7 +2448,6 @@ def renderizar_app_principal() -> None:
                         st.toast("Coluna(s) removida(s)!", icon="🗑️")
                         st.rerun()
 
-    # Seções fragmentadas de alta performance
     renderizar_secao_tabela_e_kpis()
     renderizar_estudio_grafico()
 
