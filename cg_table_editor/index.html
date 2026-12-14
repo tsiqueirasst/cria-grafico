@@ -200,6 +200,12 @@
       background: rgba(12, 22, 48, 0.92);
       border-top: 1px solid rgba(59, 130, 246, 0.28);
     }
+    .cg-footer-btns {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .btn-add-row {
       background: rgba(37, 99, 235, 0.24);
       color: #93C5FD;
@@ -232,8 +238,11 @@
     </table>
   </div>
   <div class="cg-ed-footer">
-    <button type="button" id="btnAddRow" class="btn-add-row">➕ Adicionar Linha</button>
-    <span class="ed-hint">💡 Dê <b>2 cliques</b> no nome da coluna ou em qualquer célula para editar • Use <b>✏️</b> para tipo/nova coluna e <b>✖</b> para remover coluna</span>
+    <div class="cg-footer-btns">
+      <button type="button" id="btnAddRow" class="btn-add-row">➕ Adicionar Linha</button>
+      <button type="button" id="btnAddCol" class="btn-add-row">➕ Adicionar Coluna</button>
+    </div>
+    <span class="ed-hint">💡 Dê <b>2 cliques</b> no nome da coluna ou em qualquer célula para editar • Use <b>✏️</b> para tipo/unidade e <b>✖</b> para remover coluna</span>
   </div>
 </div>
 
@@ -256,6 +265,7 @@
   var edThead = document.getElementById("edThead");
   var edTbody = document.getElementById("edTbody");
   var btnAddRow = document.getElementById("btnAddRow");
+  var btnAddCol = document.getElementById("btnAddCol");
 
   var syncingTop = false;
   var syncingBottom = false;
@@ -368,7 +378,7 @@
       btnEdit.type = "button";
       btnEdit.className = "th-btn th-btn-edit";
       btnEdit.textContent = "✏️";
-      btnEdit.title = "Editar tipo/unidade ou criar nova coluna";
+      btnEdit.title = "Alterar tipo e unidade desta coluna";
       btnEdit.addEventListener("click", function (e) {
         e.stopPropagation();
         state.actionSeq += 1;
@@ -487,6 +497,38 @@
     state.dados.push(nova);
     state.dirty = true;
     render();
+    emitState(null);
+  });
+
+  btnAddCol.addEventListener("click", function () {
+    var existentes = {};
+    state.colunas.forEach(function (c) { existentes[c.key] = true; });
+    var baseK = "nova_coluna";
+    var kFinal = baseK;
+    var lblFinal = "Nova Coluna";
+    var suf = 2;
+    while (existentes[kFinal]) {
+      kFinal = baseK + "_" + suf;
+      lblFinal = "Nova Coluna " + suf;
+      suf += 1;
+    }
+    state.colunas.push({
+      key: kFinal,
+      label: lblFinal,
+      type: "text",
+      unidade: "",
+      direcao_ideal: "neutro"
+    });
+    state.dados.forEach(function (row) {
+      row[kFinal] = "";
+    });
+    state.dirty = true;
+    state.editingCell = null;
+    state.editingHeader = kFinal;
+    render();
+    requestAnimationFrame(function () {
+      tableScroll.scrollLeft = tableScroll.scrollWidth;
+    });
     emitState(null);
   });
 
