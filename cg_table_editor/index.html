@@ -357,20 +357,52 @@
     });
   }
 
+  function formatNumClean(num) {
+    var a = Math.abs(num);
+    if (a === 0) return "0.00";
+    if (a < 0.01) {
+      var exp = -Math.floor(Math.log10(a));
+      var dec = Math.min(18, Math.max(4, exp + 2));
+      return Number(num.toFixed(dec)).toString();
+    }
+    return num.toFixed(2);
+  }
+
+  function abrevNumeroAuto(num) {
+    var a = Math.abs(num);
+    if (a >= 1e15) return { val: num / 1e15, suf: "quad" };
+    if (a >= 1e12) return { val: num / 1e12, suf: "tri" };
+    if (a >= 1e9) return { val: num / 1e9, suf: "bi" };
+    if (a >= 1e6) return { val: num / 1e6, suf: "mi" };
+    if (a >= 1e3) return { val: num / 1e3, suf: "mil" };
+    return { val: num, suf: "" };
+  }
+
+  function temEscalaExplicita(un) {
+    return /\b(quad(?:rilh[oõ]es|rilh[aã]o)?|tri(?:lh[oõ]es|lh[aã]o)?|bi(?:lh[oõ]es|lh[aã]o)?|mi(?:lh[oõ]es|lh[aã]o)?|mil|k|m|b|t)\b/i.test(String(un || ""));
+  }
+
   function formatCellDisplay(val, col) {
     if (val === null || val === undefined || val === "") return "";
     var tp = (col && col.type) || "text";
-    var un = (col && col.unidade) || "";
+    var un = String((col && col.unidade) || "").trim();
     if (tp === "number" || tp === "currency" || tp === "percent") {
       var num = Number(val);
       if (!isNaN(num)) {
-        var aNum = Math.abs(num);
-        var s = (aNum > 0 && aNum < 0.01)
-          ? Number(num.toFixed(aNum < 0.0001 ? 10 : 4)).toString()
-          : num.toFixed(2);
-        if (tp === "currency") return (un ? un + " " : "R$ ") + s;
-        if (tp === "percent") return s + "%";
-        return un ? (s + " " + un) : s;
+        if (tp === "percent") return formatNumClean(num) + "%";
+        if (temEscalaExplicita(un)) {
+          var sFix = formatNumClean(num);
+          if (tp === "currency") return (un ? un + " " : "R$ ") + sFix;
+          return un ? (sFix + " " + un) : sFix;
+        }
+        var ab = abrevNumeroAuto(num);
+        var sAb = formatNumClean(ab.val);
+        if (tp === "currency") {
+          var pref = un || "R$";
+          return pref + (ab.suf ? " " + ab.suf : "") + " " + sAb;
+        }
+        var sufNum = (ab.suf ? " " + ab.suf : "") + (un ? " " + un : "");
+        return sAb + sufNum;
       }
     }
     return String(val);
