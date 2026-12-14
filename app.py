@@ -1964,12 +1964,11 @@ def renderizar_tela_login() -> None:
         oauth_url = st.session_state.get("oauth_google_url_cache")
         if oauth_url:
             st.markdown(
-                f'<a class="cg-sso-btn" href="{oauth_url}" target="_top">'
+                f'<a class="cg-sso-btn" href="{oauth_url}" target="_blank" rel="noopener noreferrer">'
                 f'<img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20"/>'
                 f'Entrar com Google (SSO)</a>',
                 unsafe_allow_html=True,
             )
-            st.caption(f"Ou [abrir login Google em nova aba]({oauth_url}).")
             st.write("")
 
         aba_entrar, aba_criar, aba_recuperar = st.tabs(["🔑 Entrar", "🆕 Criar Conta", "📧 Recuperar Senha"])
