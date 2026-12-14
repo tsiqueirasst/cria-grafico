@@ -1654,6 +1654,7 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
       "unidade": "Ex: R$, R$ bi, R$ tri, %, mi, hab, km² ou vazio",
       "direcao_ideal": "maior | menor | neutro"
     }
+    (Para colunas de ano/período como "ano", use "type": "date" ou "text" para não abreviar o número do ano.)
   ],
   "dados": [
     { "identificador_snake_case": "valor", "indicador_1": 123.45 }
@@ -2009,6 +2010,15 @@ def _fmt_num_ptbr(n: float) -> str:
     return s.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _eh_coluna_ano(col_meta: Optional[Dict[str, Any]]) -> bool:
+    if not col_meta:
+        return False
+    if col_meta.get("type") == "date":
+        return True
+    txt = f"{col_meta.get('key', '')} {col_meta.get('label', '')}".lower()
+    return bool(re.search(r"\b(ano|anos|year|years|exercicio|safra)\b", txt))
+
+
 def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return "—"
@@ -2018,6 +2028,8 @@ def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
         num = float(val)
     except Exception:
         return str(val)
+    if _eh_coluna_ano(col_meta) and not unidade:
+        return str(int(round(num))) if abs(num - round(num)) < 1e-6 else str(val)
     if tipo == "percent":
         return f"{_fmt_num_ptbr(num)}%"
 
