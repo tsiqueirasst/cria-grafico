@@ -38,9 +38,12 @@ st.set_page_config(
 
 CSS_GLOBAL = """
 <style>
+    html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], .block-container {
+        overflow-anchor: none !important;
+    }
     .block-container {
         padding-top: 1.2rem;
-        padding-bottom: 2.5rem;
+        padding-bottom: 6rem;
         max-width: 1440px;
     }
     .cg-header-card {
@@ -132,7 +135,7 @@ CSS_GLOBAL = """
         border-radius: 12px !important;
         background: linear-gradient(180deg, rgba(10, 20, 44, 0.94), rgba(7, 13, 28, 0.96)) !important;
         box-shadow: 0 6px 20px rgba(2, 6, 23, 0.45);
-        overflow: hidden;
+        overflow: clip;
     }
     div[data-testid="stExpander"] > details {
         border: none !important;
@@ -2291,9 +2294,21 @@ def construir_figura_plotly(
         linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
         pad_legenda = 24 + linhas_leg_est * 24
         margem_topo = 62 + pad_legenda
-        margem_baixo = 28
+        exibir_todos_x_final = mostrar_todos_x or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
+        margem_baixo = 110 if exibir_todos_x_final else 36
         altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
         legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
+
+    eh_cartesiano_x = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma", "Barras Horizontais") and not tem_barra_horiz
+    if eh_cartesiano_x:
+        fig.update_xaxes(
+            categoryorder="array",
+            categoryarray=[str(v) for v in x_vals.tolist()],
+            automargin=True,
+        )
+        exibir_todos_x_final = mostrar_todos_x or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
+        if exibir_todos_x_final:
+            fig.update_xaxes(tickmode="linear", dtick=1, tickangle=-70, tickfont=dict(size=10))
 
     layout_kwargs: Dict[str, Any] = dict(
         template="plotly_dark",
@@ -2313,12 +2328,13 @@ def construir_figura_plotly(
         height=altura_final,
         margin=dict(l=16, r=16, t=margem_topo, b=margem_baixo),
         legend=legend_cfg,
-        dragmode=False if modo_rolagem_celular else "zoom",
+        dragmode=False if (modo_rolagem_celular or largura > 0) else "zoom",
         hovermode=hover_mode,
         transition_duration=0,
     )
     if largura > 0:
         layout_kwargs["width"] = largura
+        layout_kwargs["autosize"] = False
 
     fig.update_layout(**layout_kwargs)
     return fig, avisos, alerta_escala_diferente
@@ -2327,6 +2343,43 @@ def construir_figura_plotly(
 # ==============================================================================
 # 8. SEÇÕES MODULARES COM @st.fragment (ANTI-TRAVAMENTO & MOBILE-FRIENDLY)
 # ==============================================================================
+def filtrar_dataframe_busca_rapida(df: pd.DataFrame, busca_txt: str) -> pd.DataFrame:
+    """Filtra por um ou múltiplos termos (separados por vírgula/;/| ou espaços)."""
+    txt = str(busca_txt or "").strip()
+    if not txt or df.empty:
+        return df
+    cols_busca = [c for c in df.columns if c != "_cg_rid"]
+    if not cols_busca:
+        return df
+
+    serie_linhas = df[cols_busca].fillna("").astype(str).agg(" | ".join, axis=1).apply(_norm_txt_filtro)
+
+    if any(sep in txt for sep in (",", ";", "|")):
+        termos = [_norm_txt_filtro(p) for p in re.split(r"[,;|]+", txt)]
+        termos = [t for t in termos if t]
+        if not termos:
+            return df
+        mask = pd.Series(False, index=df.index)
+        for t in termos:
+            mask |= serie_linhas.str.contains(t, regex=False, na=False)
+        return df[mask]
+
+    frase = _norm_txt_filtro(txt)
+    mask_frase = serie_linhas.str.contains(frase, regex=False, na=False)
+    if mask_frase.any():
+        return df[mask_frase]
+
+    stopwords = {"do", "da", "de", "dos", "das", "e", "em", "no", "na"}
+    palavras = [p for p in frase.split() if len(p) >= 2 and p not in stopwords]
+    if len(palavras) > 1:
+        mask_multi = pd.Series(False, index=df.index)
+        for p in palavras:
+            mask_multi |= serie_linhas.str.contains(p, regex=False, na=False)
+        return df[mask_multi]
+
+    return df[mask_frase]
+
+
 @st.fragment
 def _limpar_rid_linhas(linhas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     saida = []
@@ -2530,10 +2583,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         busca_key = f"flt_busca_geral_{bseq}"
         busca_atual_ss = str(st.session_state.get(busca_key) if busca_key in st.session_state else (flt_salvo.get("busca_texto") or ""))
         if busca_atual_ss.strip():
-            termo_ss = busca_atual_ss.strip().lower()
-            cols_busca_kpi = [c for c in df_kpi_base.columns if c != "_cg_rid"]
-            mask_ss = df_kpi_base[cols_busca_kpi].astype(str).apply(lambda col: col.str.lower().str.contains(termo_ss, regex=False, na=False)).any(axis=1)
-            df_kpi_base = df_kpi_base[mask_ss]
+            df_kpi_base = filtrar_dataframe_busca_rapida(df_kpi_base, busca_atual_ss)
 
         kpi_col_sel = cols_num[0] if cols_num else None
         if len(cols_num) > 1:
@@ -2707,10 +2757,11 @@ def renderizar_secao_tabela_e_kpis() -> None:
     # Busca rápida + Ordenação (Crescente / Decrescente) logo acima da tabela
     c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1.3], vertical_alignment="bottom")
     busca_txt = c_busca.text_input(
-        "🔎 Busca rápida na tabela",
+        "🔎 Busca rápida na tabela (múltiplos termos)",
         value=str(flt_salvo.get("busca_texto") or ""),
-        placeholder="Digite para filtrar qualquer palavra...",
+        placeholder="Ex: Brasil, Argentina, Japão (ou separe por espaço)...",
         key=busca_key,
+        help="Digite um termo ou vários separados por vírgula/espaço (ex: 'Brasil, Argentina' ou 'Brasil argentina').",
     )
 
     ord_atual = st.session_state.get("ordenacao_atual") or {}
@@ -2749,10 +2800,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         df_filtrado = df_filtrado[df_filtrado[ck].astype(str).isin(sel)]
 
     if busca_txt and busca_txt.strip():
-        termo = busca_txt.strip().lower()
-        cols_busca = [c for c in df_filtrado.columns if c != "_cg_rid"]
-        mask = df_filtrado[cols_busca].astype(str).apply(lambda col: col.str.lower().str.contains(termo, regex=False, na=False)).any(axis=1)
-        df_filtrado = df_filtrado[mask]
+        df_filtrado = filtrar_dataframe_busca_rapida(df_filtrado, busca_txt)
 
     if col_ord_norm and col_ord_norm in df_filtrado.columns:
         df_filtrado = df_filtrado.sort_values(
@@ -3048,6 +3096,155 @@ def renderizar_secao_tabela_e_kpis() -> None:
 
 @st.fragment
 def renderizar_estudio_grafico() -> None:
+def renderizar_grafico_largura_personalizada(fig: go.Figure, largura_px: int) -> None:
+    """Renderiza gráfico Plotly com largura fixa real, scroll horizontal superior/inferior, arraste lateral e scroll vertical livre."""
+    alt_fig = int(getattr(fig.layout, "height", None) or 520)
+    fig_json_seguro = fig.to_json().replace("</", "<\\/")
+
+    html_plot = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8" />
+      <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+      <style>
+        * {{ box-sizing: border-box; }}
+        body {{ margin: 0; padding: 0; background: transparent; overflow: hidden; }}
+        #top-scroll {{
+          width: 100%;
+          height: 14px;
+          overflow-x: auto;
+          overflow-y: hidden;
+          background: rgba(15, 23, 42, 0.85);
+          border: 1px solid rgba(56, 189, 248, 0.28);
+          border-radius: 6px;
+          margin-bottom: 4px;
+        }}
+        #top-scroll-inner {{ height: 1px; width: {largura_px}px; }}
+        #chart-scroll {{
+          width: 100%;
+          overflow-x: auto;
+          overflow-y: hidden;
+          cursor: grab;
+        }}
+        #chart-scroll.dragging {{ cursor: grabbing; }}
+        #top-scroll::-webkit-scrollbar,
+        #chart-scroll::-webkit-scrollbar {{ height: 11px; }}
+        #top-scroll::-webkit-scrollbar-track,
+        #chart-scroll::-webkit-scrollbar-track {{ background: rgba(15, 23, 42, 0.88); border-radius: 6px; }}
+        #top-scroll::-webkit-scrollbar-thumb,
+        #chart-scroll::-webkit-scrollbar-thumb {{
+          background: rgba(56, 189, 248, 0.55);
+          border-radius: 6px;
+          border: 2px solid rgba(15, 23, 42, 0.88);
+        }}
+        #top-scroll::-webkit-scrollbar-thumb:hover,
+        #chart-scroll::-webkit-scrollbar-thumb:hover {{ background: rgba(56, 189, 248, 0.85); }}
+        #cg-plot {{ width: {largura_px}px; height: {alt_fig}px; }}
+      </style>
+    </head>
+    <body>
+      <div id="top-scroll" title="Rolagem horizontal superior do gráfico"><div id="top-scroll-inner"></div></div>
+      <div id="chart-scroll" title="Arraste para os lados ou use a barra de rolagem">
+        <div id="cg-plot"></div>
+      </div>
+      <script>
+        (function () {{
+          var fig = {fig_json_seguro};
+          var larg = {largura_px};
+          var alt = {alt_fig};
+          fig.layout = fig.layout || {{}};
+          fig.layout.width = larg;
+          fig.layout.height = alt;
+          fig.layout.autosize = false;
+          fig.layout.dragmode = false;
+
+          var topSc = document.getElementById("top-scroll");
+          var chSc = document.getElementById("chart-scroll");
+          var plotEl = document.getElementById("cg-plot");
+          var sTop = false, sBot = false;
+
+          topSc.addEventListener("scroll", function () {{
+            if (sBot) return;
+            sTop = true;
+            chSc.scrollLeft = topSc.scrollLeft;
+            requestAnimationFrame(function () {{ sTop = false; }});
+          }}, {{ passive: true }});
+
+          chSc.addEventListener("scroll", function () {{
+            if (sTop) return;
+            sBot = true;
+            topSc.scrollLeft = chSc.scrollLeft;
+            requestAnimationFrame(function () {{ sBot = false; }});
+          }}, {{ passive: true }});
+
+          // Arraste horizontal com o mouse sobre o gráfico
+          var dragAtivo = false, startX = 0, startScroll = 0;
+          chSc.addEventListener("pointerdown", function (e) {{
+            if (e.button !== 0) return;
+            if (e.target && e.target.closest && e.target.closest(".modebar")) return;
+            dragAtivo = true;
+            startX = e.clientX;
+            startScroll = chSc.scrollLeft;
+            chSc.classList.add("dragging");
+          }});
+          window.addEventListener("pointermove", function (e) {{
+            if (!dragAtivo) return;
+            chSc.scrollLeft = startScroll - (e.clientX - startX);
+          }});
+          window.addEventListener("pointerup", function () {{
+            dragAtivo = false;
+            chSc.classList.remove("dragging");
+          }});
+
+          // Encaminha rolagem vertical para a página principal (Shift+Scroll rola horizontalmente)
+          window.addEventListener("wheel", function (e) {{
+            if (e.shiftKey) {{
+              chSc.scrollLeft += e.deltaY;
+              e.preventDefault();
+              return;
+            }}
+            if (Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {{
+              try {{
+                var pDoc = window.parent.document;
+                var cands = [
+                  pDoc.querySelector('[data-testid="stAppViewContainer"]'),
+                  pDoc.querySelector('[data-testid="stMain"]'),
+                  pDoc.querySelector('section.main'),
+                  pDoc.scrollingElement
+                ];
+                for (var i = 0; i < cands.length; i++) {{
+                  var el = cands[i];
+                  if (el && el.scrollHeight > el.clientHeight + 2) {{
+                    el.scrollTop += e.deltaY;
+                    return;
+                  }}
+                }}
+                window.parent.scrollBy(0, e.deltaY);
+              }} catch (err) {{}}
+            }}
+          }}, {{ passive: false }});
+
+          function renderPlot() {{
+            if (typeof Plotly === "undefined") {{
+              setTimeout(renderPlot, 100);
+              return;
+            }}
+            Plotly.newPlot(plotEl, fig.data || [], fig.layout, {{
+              displaylogo: false,
+              responsive: false,
+              scrollZoom: false
+            }});
+          }}
+          renderPlot();
+        }})();
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_plot, height=alt_fig + 42)
+
+
     est = st.session_state.get("estudio_atual")
     if not est or not est.get("colunas"):
         return
@@ -3359,16 +3556,18 @@ def renderizar_estudio_grafico() -> None:
                 st.info(av)
 
             larg_px = int(cfg.get("largura") or 0)
-            usar_cont = larg_px <= 0
-            st.plotly_chart(
-                fig,
-                use_container_width=usar_cont,
-                config={
-                    "displaylogo": False,
-                    "responsive": usar_cont,
-                    "scrollZoom": not cfg.get("modo_rolagem_celular", False),
-                },
-            )
+            if larg_px > 0:
+                renderizar_grafico_largura_personalizada(fig, larg_px)
+            else:
+                st.plotly_chart(
+                    fig,
+                    use_container_width=True,
+                    config={
+                        "displaylogo": False,
+                        "responsive": True,
+                        "scrollZoom": False,
+                    },
+                )
 
             html_graf = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
             st.download_button(
