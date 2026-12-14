@@ -2084,40 +2084,35 @@ def construir_figura_plotly(
         if s.get("coluna") in df_plot.columns and s.get("ordem") in ("↑ Crescente", "↓ Decrescente")
     ]
 
+    def _ordenar_df_coluna(df_in: pd.DataFrame, col_name: str, asc: bool) -> pd.DataFrame:
+        tipo_c = (col_map.get(col_name) or {}).get("type", "")
+        if pd.api.types.is_numeric_dtype(df_in[col_name]) or tipo_c in ("number", "currency", "percent"):
+            return df_in.sort_values(
+                by=col_name,
+                ascending=asc,
+                na_position="last",
+                kind="mergesort",
+                key=lambda ser: pd.to_numeric(ser, errors="coerce"),
+            )
+        return df_in.sort_values(
+            by=col_name,
+            ascending=asc,
+            na_position="last",
+            kind="mergesort",
+            key=lambda ser: ser.map(_norm_txt_filtro),
+        )
+
     if series_com_ordem:
         s_ord = series_com_ordem[0]
         col_sort = s_ord["coluna"]
         asc_s = s_ord["ordem"] == "↑ Crescente"
-        if pd.api.types.is_numeric_dtype(df_plot[col_sort]):
-            df_plot = df_plot.sort_values(by=col_sort, ascending=asc_s, na_position="last", kind="mergesort")
-        else:
-            df_plot = df_plot.sort_values(
-                by=col_sort,
-                ascending=asc_s,
-                na_position="last",
-                kind="mergesort",
-                key=lambda ser: ser.map(_norm_txt_filtro),
-            )
+        df_plot = _ordenar_df_coluna(df_plot, col_sort, asc_s)
     elif ord_x in ("↑ Crescente", "↓ Decrescente") and eixo_x in df_plot.columns:
         asc_x = ord_x == "↑ Crescente"
-        if pd.api.types.is_numeric_dtype(df_plot[eixo_x]):
-            df_plot = df_plot.sort_values(by=eixo_x, ascending=asc_x, na_position="last", kind="mergesort")
-        else:
-            df_plot = df_plot.sort_values(
-                by=eixo_x,
-                ascending=asc_x,
-                na_position="last",
-                kind="mergesort",
-                key=lambda ser: ser.map(_norm_txt_filtro),
-            )
+        df_plot = _ordenar_df_coluna(df_plot, eixo_x, asc_x)
     elif ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
         col_sort = cols_y[0]
-        df_plot = df_plot.sort_values(
-            by=col_sort,
-            ascending=(ord_graf == "Crescente (Menor → Maior)"),
-            na_position="last",
-            kind="mergesort",
-        )
+        df_plot = _ordenar_df_coluna(df_plot, col_sort, ord_graf == "Crescente (Menor → Maior)")
 
     if top_n > 0 and len(df_plot) > top_n:
         df_plot = df_plot.head(top_n)
@@ -2494,12 +2489,9 @@ def construir_figura_plotly(
     cats_lista = [str(v) for v in x_vals.tolist()]
     if eh_cartesiano:
         if tem_barra_horiz:
-            # Em Barras Horizontais: inverter Y (Direito) inverte as barras da direita para a esquerda;
-            # inverter X (Em cima) move o eixo de valores para cima e inverte a lista verticalmente.
-            cats_y = list(reversed(cats_lista)) if side_x == "top" else cats_lista
             fig.update_yaxes(
                 categoryorder="array",
-                categoryarray=cats_y,
+                categoryarray=cats_lista,
                 autorange="reversed",
                 side=side_y,
                 automargin=True,
@@ -2523,12 +2515,9 @@ def construir_figura_plotly(
                 )
             fig.update_xaxes(**xk_args)
         else:
-            # Em Barras Verticais: inverter X (Em cima) faz as barras crescerem de cima para baixo;
-            # inverter Y (Direito) move o eixo Y para a direita e inverte a ordem horizontal das barras.
-            cats_x = list(reversed(cats_lista)) if side_y == "right" else cats_lista
             fig.update_xaxes(
                 categoryorder="array",
-                categoryarray=cats_x,
+                categoryarray=cats_lista,
                 side=side_x,
                 automargin=True,
             )
