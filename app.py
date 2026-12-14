@@ -1374,6 +1374,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
                     "tipo": s.get("tipo") or "Barras Verticais",
                     "eixo_y": s.get("eixo_y") if s.get("eixo_y") in ("Esquerdo", "Direito") else "Esquerdo",
                     "cor": s.get("cor") or paleta[idx % len(paleta)],
+                    "colorir_por_sinal": bool(s.get("colorir_por_sinal", False)),
                 }
             )
 
@@ -1385,6 +1386,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
                     "tipo": "Barras Verticais" if idx == 0 else "Linhas",
                     "eixo_y": "Esquerdo",
                     "cor": paleta[idx % len(paleta)],
+                    "colorir_por_sinal": False,
                 }
             )
     elif not series_validas and keys_todas:
@@ -1394,6 +1396,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
                 "tipo": "Barras Verticais",
                 "eixo_y": "Esquerdo",
                 "cor": paleta[0],
+                "colorir_por_sinal": False,
             }
         )
 
@@ -1405,6 +1408,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "titulo_grafico": sug.get("titulo_grafico") or estudio.get("titulo") or "Visualização Analítica",
+        "subtitulo_grafico": str(sug.get("subtitulo") or ""),
         "eixo_x": eixo_x,
         "series": series_validas,
         "escala": sug.get("escala") or "Bruto",
@@ -1416,7 +1420,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
         "conectar_lacunas": True,
         "range_slider": False,
         "modo_rolagem_celular": False,
-        "mostrar_todos_x": True,
+        "mostrar_todos_x": bool(sug.get("mostrar_todos_x")) if "mostrar_todos_x" in sug else True,
         "altura": 480,
         "largura": 0,
         "auto_dimensoes": False,
@@ -1652,11 +1656,13 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
     "ordenacao_padrao": { "coluna": "key_da_coluna", "direcao": "desc" },
     "grafico_padrao": {
       "titulo_grafico": "Título do Gráfico Principal",
+      "subtitulo": "Subtítulo opcional explicando barras/linhas/unidades",
       "eixo_x": "key_coluna_x",
       "series": [
-        { "coluna": "key_coluna_y", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8" }
+        { "coluna": "key_coluna_y", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8", "colorir_por_sinal": false }
       ],
       "escala": "Bruto | Eixo Duplo | Normalizado (0-100%)",
+      "mostrar_todos_x": true,
       "top_n": 0
     },
     "visoes_alternativas": [
@@ -1664,7 +1670,7 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
         "nome": "Nome curto do preset alternativo",
         "eixo_x": "key_coluna_x",
         "series": [
-          { "coluna": "key_coluna_y", "tipo": "Linhas", "eixo_y": "Esquerdo", "cor": "#4ADE80" }
+          { "coluna": "key_coluna_y", "tipo": "Linhas", "eixo_y": "Esquerdo", "cor": "#4ADE80", "colorir_por_sinal": false }
         ],
         "escala": "Bruto"
       }
@@ -1678,10 +1684,16 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
   }
 }
 Tipos aceitos para "tipo" da série: "Barras Verticais", "Barras Horizontais", "Linhas", "Área", "Dispersão", "Bolhas", "Pizza", "Rosca", "Radar", "Treemap", "Funil", "Boxplot", "Histograma", "Heatmap".
+Dica para SÉRIES HISTÓRICAS (evolução por ano/mês/data): ordene cronologicamente ("direcao": "asc"), use "mostrar_todos_x": false se houver muitos períodos (>20), use "escala": "Eixo Duplo" quando cruzar duas séries de magnitudes/unidades diferentes (ex.: saldo fiscal % PIB em barras + taxa de juros % a.a. em linha), e defina "colorir_por_sinal": true nas barras quando valores positivos (ex.: superávit) devam ficar verdes e negativos (ex.: déficit) vermelhos.
 """.strip()
 
 
-def montar_prompt_criacao(tema: str, qtd_itens: int = 0, tem_imagens: bool = False) -> str:
+def montar_prompt_criacao(
+    tema: str,
+    qtd_itens: int = 0,
+    tem_imagens: bool = False,
+    serie_historica_cfg: Optional[Dict[str, Any]] = None,
+) -> str:
     regra_qtd = (
         "Quantidade de registros: traga TODOS os registros relevantes existentes para responder ao tema com completude (se for um volume grande de registros ou muitas colunas, entregue em etapas usando o campo 'paginacao' sem omitir itens)."
         if qtd_itens <= 0
@@ -1693,9 +1705,25 @@ def montar_prompt_criacao(tema: str, qtd_itens: int = 0, tem_imagens: bool = Fal
         if tem_imagens
         else ""
     )
+    bloco_hist = ""
+    if isinstance(serie_historica_cfg, dict) and serie_historica_cfg.get("ativo"):
+        p_ini = str(serie_historica_cfg.get("inicio") or "").strip()
+        p_fim = str(serie_historica_cfg.get("fim") or "").strip()
+        freq = str(serie_historica_cfg.get("periodicidade") or "Anual").strip()
+        sinal_b = bool(serie_historica_cfg.get("colorir_por_sinal", True))
+        faixa_txt = f" de {p_ini} até {p_fim}" if (p_ini and p_fim) else (f" a partir de {p_ini}" if p_ini else "")
+        bloco_hist = (
+            f"MODO SÉRIE HISTÓRICA OBRIGATÓRIO: Monte uma série temporal completa{faixa_txt} (periodicidade: {freq}), "
+            f"com cada linha representando um período em ordem cronológica crescente (do mais antigo ao mais recente). "
+            f"Use uma coluna temporal limpa (ex.: 'ano' ou 'periodo') como eixo_x, ordene por ela em ordem 'asc', "
+            f"defina 'mostrar_todos_x': false se houver mais de 20 períodos, use 'Eixo Duplo' se cruzar indicadores de escalas diferentes"
+            + (", e ative 'colorir_por_sinal': true na série de barras para destacar positivo em verde e negativo em vermelho." if sinal_b else ".")
+            + "\n"
+        )
     return (
         f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
         f"TEMA / OBJETIVO DO GRÁFICO: {tema_clean}\n"
+        f"{bloco_hist}"
         f"{bloco_img}"
         f"{regra_qtd}\n\n"
         f"{CONTRATO_SCHEMA_PROMPT}"
@@ -2287,8 +2315,15 @@ def construir_figura_plotly(
         lbl = (col_map.get(s0["coluna"]) or {}).get("label", s0["coluna"])
         cor_eixo_esq = s0.get("cor") or "#38BDF8"
         lbl_eixo_esq = lbl
+        tipo_eixo_esq = (col_map.get(s0["coluna"]) or {}).get("type", "")
         cor_eixo_dir = ""
         lbl_eixo_dir = ""
+        tipo_eixo_dir = ""
+        cores_h = (
+            [("#22C55E" if (pd.notna(v) and float(v) >= 0) else "#EF4444") for v in y_trans]
+            if s0.get("colorir_por_sinal")
+            else cor_eixo_esq
+        )
         fig = go.Figure(
             data=[
                 go.Bar(
@@ -2296,7 +2331,7 @@ def construir_figura_plotly(
                     x=y_trans,
                     orientation="h",
                     name=lbl,
-                    marker_color=cor_eixo_esq,
+                    marker_color=cores_h,
                     text=y_trans.round(2) if mostrar_rotulos else None,
                     textposition="auto" if mostrar_rotulos else None,
                     hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
@@ -2317,8 +2352,10 @@ def construir_figura_plotly(
         ranges_unico: List[float] = []
         cor_eixo_esq = ""
         lbl_eixo_esq = ""
+        tipo_eixo_esq = ""
         cor_eixo_dir = ""
         lbl_eixo_dir = ""
+        tipo_eixo_dir = ""
 
         for idx, s in enumerate(series):
             col_y = s.get("coluna")
@@ -2350,16 +2387,24 @@ def construir_figura_plotly(
                 if not cor_eixo_esq:
                     cor_eixo_esq = cor_s
                     lbl_eixo_esq = lbl
+                    tipo_eixo_esq = (col_map.get(col_y) or {}).get("type", "")
             else:
                 if not cor_eixo_dir:
                     cor_eixo_dir = cor_s
                     lbl_eixo_dir = lbl
+                    tipo_eixo_dir = (col_map.get(col_y) or {}).get("type", "")
 
             meta_s = col_map.get(col_y)
             if mostrar_rotulos:
                 txt_lbl = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "")
             else:
                 txt_lbl = None
+
+            cores_barras = (
+                [("#22C55E" if (pd.notna(v) and float(v) >= 0) else "#EF4444") for v in y_trans]
+                if s.get("colorir_por_sinal")
+                else cor_s
+            )
 
             if tipo_s == "Barras Horizontais":
                 fig.add_trace(
@@ -2368,7 +2413,7 @@ def construir_figura_plotly(
                         x=y_trans,
                         orientation="h",
                         name=lbl,
-                        marker=dict(color=cor_s, opacity=(0.72 if tem_linha_ou_disp else 1.0)),
+                        marker=dict(color=cores_barras, opacity=(0.82 if tem_linha_ou_disp else 1.0)),
                         zorder=1,
                         text=txt_lbl,
                         textposition="auto" if mostrar_rotulos else None,
@@ -2382,7 +2427,7 @@ def construir_figura_plotly(
                         x=x_vals,
                         y=y_trans,
                         name=lbl,
-                        marker=dict(color=cor_s, opacity=(0.72 if tem_linha_ou_disp else 1.0)),
+                        marker=dict(color=cores_barras, opacity=(0.82 if tem_linha_ou_disp else 1.0)),
                         zorder=1,
                         text=txt_lbl,
                         textposition="auto" if mostrar_rotulos else None,
@@ -2503,15 +2548,17 @@ def construir_figura_plotly(
     side_y = "right" if pos_eixo_y == "Direito" else "left"
 
     titulo_base = str(cfg.get("titulo_grafico") or estudio.get("titulo") or "").strip()
+    subtitulo_cfg = str(cfg.get("subtitulo_grafico") or "").strip()
     sub_reg = (
         f"{qtd_plotada} de {total_apos_agg} registros"
         if qtd_plotada != total_apos_agg
         else f"{qtd_plotada} registros"
     )
+    sub_linha = f"{subtitulo_cfg} · Exibindo {sub_reg}" if subtitulo_cfg else f"Exibindo {sub_reg}"
     titulo_texto = (
-        f"{titulo_base}<br><span style='font-size:12px;color:#94A3B8;font-weight:500;'>Exibindo {sub_reg}</span>"
+        f"{titulo_base}<br><span style='font-size:12px;color:#94A3B8;font-weight:500;'>{sub_linha}</span>"
         if titulo_base
-        else f"<span style='font-size:12px;color:#94A3B8;font-weight:500;'>Exibindo {sub_reg}</span>"
+        else f"<span style='font-size:12px;color:#94A3B8;font-weight:500;'>{sub_linha}</span>"
     )
 
     eh_cartesiano = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
@@ -2572,6 +2619,7 @@ def construir_figura_plotly(
                 categoryarray=cats_lista,
                 side=side_x,
                 automargin=True,
+                showgrid=False,
             )
             if exibir_todos_x_final:
                 tam_f_x = 10 if (largura > 0 and largura >= qtd_plotada * 16) else (8 if qtd_plotada > 90 else 9)
@@ -2582,9 +2630,23 @@ def construir_figura_plotly(
                     tickfont=dict(size=tam_f_x),
                 )
 
+            eh_esc_pct = escala in ("Normalizado (0-100%)", "% do Total")
+            suf_y1 = "%" if (eh_esc_pct or (escala in ("Bruto", "Eixo Duplo", "Escala Logarítmica") and locals().get("tipo_eixo_esq") == "percent")) else None
+            suf_y2 = "%" if (eh_esc_pct or (escala in ("Bruto", "Eixo Duplo", "Escala Logarítmica") and locals().get("tipo_eixo_dir") == "percent")) else None
+
             y_rev_kw = {"autorange": "reversed"} if side_x == "top" else {}
             if "usa_eixo_duplo" in locals() and usa_eixo_duplo:
-                y1_kw: Dict[str, Any] = dict(side="left", automargin=True, **y_rev_kw)
+                y1_kw: Dict[str, Any] = dict(
+                    side="left",
+                    automargin=True,
+                    gridcolor="rgba(148, 163, 184, 0.14)",
+                    zeroline=True,
+                    zerolinecolor="rgba(148, 163, 184, 0.42)",
+                    zerolinewidth=1.2,
+                    **y_rev_kw,
+                )
+                if suf_y1:
+                    y1_kw["ticksuffix"] = suf_y1
                 if "cor_eixo_esq" in locals() and cor_eixo_esq:
                     y1_kw.update(
                         title_text=lbl_eixo_esq,
@@ -2596,6 +2658,8 @@ def construir_figura_plotly(
                 fig.update_yaxes(secondary_y=False, **y1_kw)
 
                 y2_kw: Dict[str, Any] = dict(side="right", automargin=True, showgrid=False, zeroline=False, **y_rev_kw)
+                if suf_y2:
+                    y2_kw["ticksuffix"] = suf_y2
                 if "cor_eixo_dir" in locals() and cor_eixo_dir:
                     y2_kw.update(
                         title_text=lbl_eixo_dir,
@@ -2608,7 +2672,17 @@ def construir_figura_plotly(
             else:
                 eixos_esc_v = {s.get("eixo_y") or "Esquerdo" for s in series}
                 lado_unico = "right" if (eixos_esc_v == {"Direito"} or side_y == "right") else "left"
-                y1_kw = dict(side=lado_unico, automargin=True, **y_rev_kw)
+                y1_kw = dict(
+                    side=lado_unico,
+                    automargin=True,
+                    gridcolor="rgba(148, 163, 184, 0.14)",
+                    zeroline=True,
+                    zerolinecolor="rgba(148, 163, 184, 0.42)",
+                    zerolinewidth=1.2,
+                    **y_rev_kw,
+                )
+                if suf_y1:
+                    y1_kw["ticksuffix"] = suf_y1
                 if "cor_eixo_esq" in locals() and cor_eixo_esq:
                     y1_kw.update(
                         title_text=lbl_eixo_esq,
@@ -3859,7 +3933,15 @@ def renderizar_estudio_grafico() -> None:
 
                     e_sel = sc4.selectbox(f"Eixo {idx_s + 1}", options=["Esquerdo", "Direito"], index=0 if s.get("eixo_y") != "Direito" else 1, key=f"ser_eixo_{idx_s}_{gseq}")
                     cor_sel = sc5.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}_{gseq}")
-                    novas_series.append({"coluna": c_sel, "tipo": t_sel, "ordem": o_sel, "eixo_y": e_sel, "cor": cor_sel})
+                    cor_sinal_sel = False
+                    if t_sel in ("Barras Verticais", "Barras Horizontais"):
+                        cor_sinal_sel = st.toggle(
+                            f"🟢🔴 Série {idx_s + 1}: Verde ≥ 0 / Vermelho < 0",
+                            value=bool(s.get("colorir_por_sinal")),
+                            key=f"ser_sinal_{idx_s}_{gseq}",
+                            help="Colore automaticamente barras positivas de verde (superávit/alta) e negativas de vermelho (déficit/queda).",
+                        )
+                    novas_series.append({"coluna": c_sel, "tipo": t_sel, "ordem": o_sel, "eixo_y": e_sel, "cor": cor_sel, "colorir_por_sinal": cor_sinal_sel})
 
                 if ord_alterada_idx is not None:
                     salvar_snapshot_undo("Antes de ordenar série do gráfico", config_override=cfg_antes_snap)
@@ -3885,11 +3967,18 @@ def renderizar_estudio_grafico() -> None:
             with st.expander("🎨 Título, Top N, Dimensões & Aparência", expanded=False):
                 if eh_painel_lateral:
                     a_c1 = st.container()
+                    a_c_sub = st.container()
                     a_c2 = st.container()
                 else:
-                    a_c1, a_c2 = st.columns([2.6, 1.2], vertical_alignment="bottom")
+                    a_c1, a_c_sub, a_c2 = st.columns([1.8, 1.8, 1.0], vertical_alignment="bottom")
 
                 cfg["titulo_grafico"] = a_c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key=f"graf_titulo_{gseq}")
+                cfg["subtitulo_grafico"] = a_c_sub.text_input(
+                    "Subtítulo (opcional)",
+                    value=cfg.get("subtitulo_grafico", ""),
+                    placeholder="Ex: Barras = Primário (% PIB) · Linha = Selic (% a.a.)",
+                    key=f"graf_subtitulo_{gseq}",
+                )
                 cfg["top_n"] = a_c2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key=f"graf_top_n_{gseq}")
 
                 auto_dim_novo = st.toggle(
@@ -4365,7 +4454,7 @@ def renderizar_app_principal() -> None:
             tema_novo = c_t1.text_input(
                 "Qual tema / gráfico você deseja criar?",
                 value=st.session_state.get("ultimo_tema_ia", ""),
-                placeholder="Ex: Todos os campeões de Major de Counter-Strike e quantos títulos cada time tem",
+                placeholder="Ex: Brasil: resultado fiscal primário (% PIB) e taxa Selic (% a.a.) ao longo do tempo (1995 a 2026)",
                 key="inp_tema_novo_ia",
             )
             qtd_reg = c_t2.number_input(
@@ -4378,6 +4467,27 @@ def renderizar_app_principal() -> None:
                 help="Digite a quantidade desejada ou deixe 0 para trazer todos os registros relevantes.",
             )
             st.session_state["ultimo_tema_ia"] = tema_novo
+
+            modo_hist = st.toggle(
+                "📅 Modo Série Histórica (Evolução no tempo: ex. 1995 a 2026)",
+                value=False,
+                key="tgl_serie_historica_novo",
+                help="Ativa instruções específicas para a IA puxar a série temporal em ordem cronológica, com eixo duplo e barras verde/vermelho por sinal quando aplicável.",
+            )
+            serie_hist_cfg = None
+            if modo_hist:
+                hc1, hc2, hc3, hc4 = st.columns([1, 1, 1.2, 1.5], vertical_alignment="bottom")
+                hist_ini = hc1.text_input("Início", value="1995", placeholder="Ex: 1995", key="inp_hist_ini")
+                hist_fim = hc2.text_input("Fim", value="2026", placeholder="Ex: 2026", key="inp_hist_fim")
+                hist_freq = hc3.selectbox("Periodicidade", ["Anual", "Mensal", "Trimestral", "Automática"], key="sel_hist_freq")
+                hist_sinal = hc4.checkbox("Barras Verde ≥ 0 / Vermelho < 0", value=True, key="chk_hist_sinal")
+                serie_hist_cfg = {
+                    "ativo": True,
+                    "inicio": hist_ini,
+                    "fim": hist_fim,
+                    "periodicidade": hist_freq,
+                    "colorir_por_sinal": hist_sinal,
+                }
 
             if _cg_image_paste_comp is not None:
                 res_img_novo = _cg_image_paste_comp(
@@ -4393,7 +4503,12 @@ def renderizar_app_principal() -> None:
                 tema_exib = tema_para_prompt.replace("$", "\\$")
                 st.caption(f"Tema pronto para envio: **{tema_exib}**")
                 st.caption("📦 Se o volume de dados/colunas for grande, o AI Studio entregará automaticamente em etapas (lotes) e o Tampermonkey juntará tudo antes de carregar.")
-                prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg), tem_imagens=bool(imgs_novo))
+                prompt_novo = montar_prompt_criacao(
+                    tema_para_prompt,
+                    int(qtd_reg),
+                    tem_imagens=bool(imgs_novo),
+                    serie_historica_cfg=serie_hist_cfg,
+                )
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_novo,
                     modo_envio="novo",
