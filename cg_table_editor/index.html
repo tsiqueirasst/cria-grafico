@@ -98,6 +98,32 @@
     .th-label:hover {
       background: rgba(56, 189, 248, 0.14);
     }
+    .th-drag-handle {
+      color: #64748B;
+      cursor: grab;
+      font-size: 13px;
+      line-height: 1;
+      padding: 2px 3px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      letter-spacing: -1px;
+    }
+    .th-drag-handle:hover {
+      color: #38BDF8;
+      background: rgba(56, 189, 248, 0.14);
+    }
+    thead th[draggable="true"] {
+      cursor: grab;
+    }
+    thead th.th-dragging {
+      opacity: 0.42;
+    }
+    thead th.th-drop-left {
+      box-shadow: inset 3px 0 0 #38BDF8;
+    }
+    thead th.th-drop-right {
+      box-shadow: inset -3px 0 0 #38BDF8;
+    }
     .th-actions {
       display: inline-flex;
       align-items: center;
@@ -242,7 +268,7 @@
       <button type="button" id="btnAddRow" class="btn-add-row">➕ Adicionar Linha</button>
       <button type="button" id="btnAddCol" class="btn-add-row">➕ Adicionar Coluna</button>
     </div>
-    <span class="ed-hint">💡 Dê <b>2 cliques</b> no nome da coluna ou em qualquer célula para editar • Use <b>✏️</b> para tipo/unidade e <b>✖</b> para remover coluna</span>
+    <span class="ed-hint">💡 <b>Arraste</b> o cabeçalho para reordenar colunas • <b>2 cliques</b> para editar nome ou célula • <b>✏️</b> tipo/unidade • <b>✖</b> remover</span>
   </div>
 </div>
 
@@ -269,6 +295,7 @@
 
   var syncingTop = false;
   var syncingBottom = false;
+  var dragColIdx = null;
 
   function sendMessage(type, data) {
     var payload = Object.assign({ isStreamlitMessage: true, type: type }, data || {});
@@ -327,10 +354,69 @@
 
     state.colunas.forEach(function (col, cIdx) {
       var th = document.createElement("th");
+      var ehEditandoEste = (state.editingHeader === col.key);
+      th.draggable = !ehEditandoEste;
+
+      th.addEventListener("dragstart", function (e) {
+        if (ehEditandoEste) { e.preventDefault(); return; }
+        dragColIdx = cIdx;
+        th.classList.add("th-dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(cIdx));
+        }
+      });
+
+      th.addEventListener("dragover", function (e) {
+        if (dragColIdx === null || dragColIdx === cIdx) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        var rect = th.getBoundingClientRect();
+        var ehEsq = (e.clientX - rect.left) < (rect.width / 2);
+        th.classList.toggle("th-drop-left", ehEsq);
+        th.classList.toggle("th-drop-right", !ehEsq);
+      });
+
+      th.addEventListener("dragleave", function () {
+        th.classList.remove("th-drop-left", "th-drop-right");
+      });
+
+      th.addEventListener("drop", function (e) {
+        e.preventDefault();
+        th.classList.remove("th-drop-left", "th-drop-right");
+        var fromIdx = dragColIdx;
+        if (fromIdx === null && e.dataTransfer) {
+          var rawIdx = parseInt(e.dataTransfer.getData("text/plain"), 10);
+          if (!isNaN(rawIdx)) fromIdx = rawIdx;
+        }
+        dragColIdx = null;
+        if (fromIdx === null || fromIdx === cIdx || fromIdx < 0 || fromIdx >= state.colunas.length) return;
+
+        var rect = th.getBoundingClientRect();
+        var ehEsq = (e.clientX - rect.left) < (rect.width / 2);
+        var insertPos = ehEsq ? cIdx : (cIdx + 1);
+        var movida = state.colunas.splice(fromIdx, 1)[0];
+        if (fromIdx < insertPos) insertPos -= 1;
+        state.colunas.splice(insertPos, 0, movida);
+        if (insertPos !== fromIdx) {
+          state.dirty = true;
+          render();
+          emitState(null);
+        }
+      });
+
+      th.addEventListener("dragend", function () {
+        dragColIdx = null;
+        var allTh = edThead.querySelectorAll("th");
+        allTh.forEach(function (el) {
+          el.classList.remove("th-dragging", "th-drop-left", "th-drop-right");
+        });
+      });
+
       var wrap = document.createElement("div");
       wrap.className = "th-inner";
 
-      if (state.editingHeader === col.key) {
+      if (ehEditandoEste) {
         var inp = document.createElement("input");
         inp.className = "inline-input";
         inp.type = "text";
@@ -358,10 +444,16 @@
         wrap.appendChild(inp);
         setTimeout(function () { inp.focus(); inp.select(); }, 10);
       } else {
+        var handle = document.createElement("span");
+        handle.className = "th-drag-handle";
+        handle.textContent = "⋮⋮";
+        handle.title = "Clique e arraste para mover esta coluna";
+        wrap.appendChild(handle);
+
         var lbl = document.createElement("span");
         lbl.className = "th-label";
         lbl.textContent = col.label || col.key;
-        lbl.title = "Dê 2 cliques para renomear '" + (col.label || col.key) + "'";
+        lbl.title = "Arraste para mover ou dê 2 cliques para renomear '" + (col.label || col.key) + "'";
         lbl.addEventListener("dblclick", function (e) {
           e.stopPropagation();
           state.editingCell = null;
@@ -377,6 +469,7 @@
       var btnEdit = document.createElement("button");
       btnEdit.type = "button";
       btnEdit.className = "th-btn th-btn-edit";
+      btnEdit.draggable = false;
       btnEdit.textContent = "✏️";
       btnEdit.title = "Alterar tipo e unidade desta coluna";
       btnEdit.addEventListener("click", function (e) {
@@ -388,6 +481,7 @@
       var btnDel = document.createElement("button");
       btnDel.type = "button";
       btnDel.className = "th-btn th-btn-del";
+      btnDel.draggable = false;
       btnDel.textContent = "✖";
       btnDel.title = "Remover esta coluna";
       btnDel.disabled = state.colunas.length <= 1;
