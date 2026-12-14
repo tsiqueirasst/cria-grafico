@@ -364,8 +364,9 @@
     if (tp === "number" || tp === "currency" || tp === "percent") {
       var num = Number(val);
       if (!isNaN(num)) {
-        var s = (Math.abs(num) > 0 && Math.abs(num) < 0.01)
-          ? Number(num.toFixed(4)).toString()
+        var aNum = Math.abs(num);
+        var s = (aNum > 0 && aNum < 0.01)
+          ? Number(num.toFixed(aNum < 0.0001 ? 10 : 4)).toString()
           : num.toFixed(2);
         if (tp === "currency") return (un ? un + " " : "R$ ") + s;
         if (tp === "percent") return s + "%";
