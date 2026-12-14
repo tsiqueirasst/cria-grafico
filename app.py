@@ -1412,6 +1412,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
         "mostrar_todos_x": True,
         "altura": 480,
         "largura": 0,
+        "auto_dimensoes": False,
         "modo_expandido": False,
         "posicao_controles_exp": "Acima",
         "filtro_categorias": [],
@@ -1499,19 +1500,20 @@ def registrar_changelog(acao: str) -> None:
     st.session_state["_projeto_alterado_nao_salvo"] = True
 
 
-def salvar_snapshot_undo(descricao: str = "") -> None:
+def salvar_snapshot_undo(descricao: str = "", config_override: Optional[Dict[str, Any]] = None) -> None:
     est = st.session_state.get("estudio_atual")
     if not est:
         return
     hist = st.session_state.get("historico_versoes", [])
+    cfg_snap = config_override if config_override is not None else (st.session_state.get("config_grafico") or {})
     snap = {
         "desc": descricao or "Alteração",
         "estudio": json.loads(json.dumps(est)),
-        "config_grafico": json.loads(json.dumps(st.session_state.get("config_grafico") or {})),
+        "config_grafico": json.loads(json.dumps(cfg_snap)),
         "changelog": list(st.session_state.get("changelog_usuario") or []),
     }
     hist.append(snap)
-    st.session_state["historico_versoes"] = hist[-10:]
+    st.session_state["historico_versoes"] = hist[-15:]
 
 
 def desfazer_ultima_acao() -> bool:
@@ -1523,6 +1525,8 @@ def desfazer_ultima_acao() -> bool:
     st.session_state["estudio_atual"] = snap["estudio"]
     st.session_state["config_grafico"] = snap["config_grafico"]
     st.session_state["changelog_usuario"] = snap["changelog"]
+    st.session_state["_ed_draft"] = None
+    st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
     _limpar_widgets_estado_estudio(apenas_grafico=False)
     st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
     st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
@@ -2012,6 +2016,18 @@ def _transformar_escala_serie(vals: pd.Series, escala: str) -> Tuple[pd.Series, 
     return s, None
 
 
+def calcular_dimensoes_ideais_grafico(qtd_pts: int, tem_barra_horiz: bool, eh_cartesiano: bool) -> Tuple[int, int]:
+    n = max(1, int(qtd_pts))
+    if not eh_cartesiano:
+        return 500, 0
+    if tem_barra_horiz:
+        alt = max(380, min(4500, n * 24 + 130))
+        return alt, 0
+    alt = 480 if n <= 20 else (540 if n <= 60 else 600)
+    larg = 0 if n <= 24 else min(4500, max(1100, n * 24))
+    return alt, larg
+
+
 def construir_figura_plotly(
     df_base: pd.DataFrame,
     estudio: Dict[str, Any],
@@ -2033,6 +2049,7 @@ def construir_figura_plotly(
     range_slider = bool(cfg.get("range_slider"))
     modo_rolagem_celular = bool(cfg.get("modo_rolagem_celular"))
     mostrar_todos_x = bool(cfg.get("mostrar_todos_x"))
+    auto_dimensoes = bool(cfg.get("auto_dimensoes"))
     altura = int(cfg.get("altura") or 480)
     largura = int(cfg.get("largura") or 0)
     filtro_cats = cfg.get("filtro_categorias") or []
@@ -2111,6 +2128,9 @@ def construir_figura_plotly(
     tipos_series = [s.get("tipo", "Barras Verticais") for s in series]
     tipo_principal = tipos_series[0]
     tem_barra_horiz = any(t == "Barras Horizontais" for t in tipos_series)
+    eh_cartesiano_pre = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
+    if auto_dimensoes:
+        altura, largura = calcular_dimensoes_ideais_grafico(qtd_plotada, tem_barra_horiz, eh_cartesiano_pre)
 
     if tipo_principal in ("Pizza", "Rosca"):
         s0 = series[0]
@@ -2238,10 +2258,16 @@ def construir_figura_plotly(
         )
         fig.update_yaxes(autorange="reversed")
     else:
-        usa_eixo_duplo = (not tem_barra_horiz) and ((escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series))
+        eixos_escolhidos = {s.get("eixo_y") or "Esquerdo" for s in series}
+        usa_eixo_duplo = (not tem_barra_horiz) and (
+            (escala == "Eixo Duplo")
+            or ("Esquerdo" in eixos_escolhidos and "Direito" in eixos_escolhidos)
+        )
+        tem_barras_mix = any(t in ("Barras Verticais", "Barras Horizontais") for t in tipos_series)
+        tem_linha_ou_disp = any(t in ("Linhas", "Dispersão", "Bolhas") for t in tipos_series)
         fig = make_subplots(specs=[[{"secondary_y": usa_eixo_duplo}]])
         usar_webgl = len(df_plot) > 1000
-        ranges_esquerdo: List[float] = []
+        ranges_unico: List[float] = []
         cor_eixo_esq = ""
         lbl_eixo_esq = ""
         cor_eixo_dir = ""
@@ -2257,19 +2283,26 @@ def construir_figura_plotly(
 
             eixo_sec = False
             if usa_eixo_duplo:
-                eixo_sec = (s.get("eixo_y") == "Direito") or (escala == "Eixo Duplo" and idx > 0 and s.get("eixo_y") != "Esquerdo")
+                if "Esquerdo" in eixos_escolhidos and "Direito" in eixos_escolhidos:
+                    eixo_sec = (s.get("eixo_y") == "Direito")
+                else:
+                    eixo_sec = (s.get("eixo_y") == "Direito") or (escala == "Eixo Duplo" and idx > 0 and s.get("eixo_y") != "Esquerdo")
+                    if "Esquerdo" not in eixos_escolhidos and idx == 0:
+                        eixo_sec = False
 
             y_trans, av = _transformar_escala_serie(df_plot[col_y], escala)
             if av:
                 avisos.append(f"{lbl}: {av}")
 
+            if not usa_eixo_duplo:
+                max_abs = pd.to_numeric(y_trans, errors="coerce").abs().max()
+                if pd.notna(max_abs) and max_abs > 0:
+                    ranges_unico.append(float(max_abs))
+
             if not eixo_sec:
                 if not cor_eixo_esq:
                     cor_eixo_esq = cor_s
                     lbl_eixo_esq = lbl
-                max_abs = pd.to_numeric(y_trans, errors="coerce").abs().max()
-                if pd.notna(max_abs) and max_abs > 0:
-                    ranges_esquerdo.append(float(max_abs))
             else:
                 if not cor_eixo_dir:
                     cor_eixo_dir = cor_s
@@ -2288,7 +2321,8 @@ def construir_figura_plotly(
                         x=y_trans,
                         orientation="h",
                         name=lbl,
-                        marker_color=cor_s,
+                        marker=dict(color=cor_s, opacity=(0.72 if tem_linha_ou_disp else 1.0)),
+                        zorder=1,
                         text=txt_lbl,
                         textposition="auto" if mostrar_rotulos else None,
                         hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
@@ -2301,7 +2335,8 @@ def construir_figura_plotly(
                         x=x_vals,
                         y=y_trans,
                         name=lbl,
-                        marker_color=cor_s,
+                        marker=dict(color=cor_s, opacity=(0.72 if tem_linha_ou_disp else 1.0)),
+                        zorder=1,
                         text=txt_lbl,
                         textposition="auto" if mostrar_rotulos else None,
                         hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
@@ -2319,6 +2354,7 @@ def construir_figura_plotly(
                         mode="lines+text" if mostrar_rotulos else "lines",
                         fill="tozerox" if tem_barra_horiz else "tozeroy",
                         line=dict(color=cor_s, width=2.4),
+                        zorder=2,
                         text=txt_lbl,
                         textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
                         connectgaps=conectar_lacunas,
@@ -2335,16 +2371,18 @@ def construir_figura_plotly(
                     tamanhos = ((v_abs / vmax_b) * 32 + 8).tolist() if vmax_b > 0 else 14
                 px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
                 ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
+                extra_z = {"zorder": 10} if not usar_webgl else {}
                 fig.add_trace(
                     scatter_cls(
                         x=px_v,
                         y=py_v,
                         name=lbl,
                         mode="markers+text" if (mostrar_rotulos and not usar_webgl) else "markers",
-                        marker=dict(color=cor_s, size=tamanhos, opacity=0.82),
+                        marker=dict(color=cor_s, size=tamanhos, opacity=0.88),
                         text=txt_lbl if not usar_webgl else None,
                         textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
                         hovertemplate=ht_v,
+                        **extra_z,
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -2352,18 +2390,20 @@ def construir_figura_plotly(
                 scatter_cls = go.Scattergl if usar_webgl else go.Scatter
                 px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
                 ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
+                extra_z = {"zorder": 10} if not usar_webgl else {}
                 fig.add_trace(
                     scatter_cls(
                         x=px_v,
                         y=py_v,
                         name=lbl,
                         mode="lines+markers+text" if (mostrar_rotulos and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
-                        line=dict(color=cor_s, width=2.6),
-                        marker=dict(size=6),
+                        line=dict(color=cor_s, width=(3.0 if tem_barras_mix else 2.6)),
+                        marker=dict(size=(7 if tem_barras_mix else 6)),
                         text=txt_lbl if not usar_webgl else None,
                         textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
                         connectgaps=conectar_lacunas,
                         hovertemplate=ht_v,
+                        **extra_z,
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -2391,8 +2431,8 @@ def construir_figura_plotly(
         if tem_barra_horiz:
             fig.update_yaxes(autorange="reversed")
 
-        if len(ranges_esquerdo) >= 2 and escala == "Bruto" and not usa_eixo_duplo:
-            if min(ranges_esquerdo) > 0 and (max(ranges_esquerdo) / min(ranges_esquerdo)) >= 12.0:
+        if len(ranges_unico) >= 2 and escala == "Bruto" and not usa_eixo_duplo:
+            if min(ranges_unico) > 0 and (max(ranges_unico) / min(ranges_unico)) >= 12.0:
                 alerta_escala_diferente = True
 
         if escala == "Escala Logarítmica":
@@ -2501,10 +2541,9 @@ def construir_figura_plotly(
                     tickfont=dict(size=tam_f_x),
                 )
 
-            usa_sec_y = (escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series)
             y_rev_kw = {"autorange": "reversed"} if side_x == "top" else {}
-            if usa_sec_y:
-                y1_kw: Dict[str, Any] = dict(side=side_y, automargin=True, **y_rev_kw)
+            if "usa_eixo_duplo" in locals() and usa_eixo_duplo:
+                y1_kw: Dict[str, Any] = dict(side="left", automargin=True, **y_rev_kw)
                 if "cor_eixo_esq" in locals() and cor_eixo_esq:
                     y1_kw.update(
                         title_text=lbl_eixo_esq,
@@ -2515,7 +2554,7 @@ def construir_figura_plotly(
                     )
                 fig.update_yaxes(secondary_y=False, **y1_kw)
 
-                y2_kw: Dict[str, Any] = dict(side=("left" if side_y == "right" else "right"), automargin=True, **y_rev_kw)
+                y2_kw: Dict[str, Any] = dict(side="right", automargin=True, showgrid=False, zeroline=False, **y_rev_kw)
                 if "cor_eixo_dir" in locals() and cor_eixo_dir:
                     y2_kw.update(
                         title_text=lbl_eixo_dir,
@@ -2526,7 +2565,9 @@ def construir_figura_plotly(
                     )
                 fig.update_yaxes(secondary_y=True, **y2_kw)
             else:
-                y1_kw = dict(side=side_y, automargin=True, **y_rev_kw)
+                eixos_esc_v = {s.get("eixo_y") or "Esquerdo" for s in series}
+                lado_unico = "right" if (eixos_esc_v == {"Direito"} or side_y == "right") else "left"
+                y1_kw = dict(side=lado_unico, automargin=True, **y_rev_kw)
                 if "cor_eixo_esq" in locals() and cor_eixo_esq:
                     y1_kw.update(
                         title_text=lbl_eixo_esq,
@@ -2758,9 +2799,11 @@ def renderizar_secao_tabela_e_kpis() -> None:
     flt_salvo = st.session_state.get("filtros_ativos_resumo") or {}
     busca_key = f"flt_busca_geral_{bseq}"
 
-    col_t1, col_t2 = st.columns([3, 1], vertical_alignment="center")
+    col_t1, col_t_undo, col_t2 = st.columns([2.6, 0.85, 1.1], vertical_alignment="center")
     with col_t1:
         ph_titulo_tbl = st.empty()
+    with col_t_undo:
+        ph_undo_tbl = st.empty()
     with col_t2:
         tgl_key = f"tgl_modo_edicao_{st.session_state.get('_tgl_ed_seq', 0)}"
         modo_ed = st.toggle("✏️ Modo Edição Direta", value=modo_ed_ativo, key=tgl_key)
@@ -3271,6 +3314,18 @@ def renderizar_secao_tabela_e_kpis() -> None:
             height=min(520, max(220, 48 + len(df_exibicao_tabela) * 35)),
         )
 
+    hist_tbl = st.session_state.get("historico_versoes") or []
+    with ph_undo_tbl:
+        if st.button(
+            f"↩ Desfazer ({len(hist_tbl)})",
+            use_container_width=True,
+            disabled=len(hist_tbl) == 0,
+            key=f"btn_undo_tabela_{bseq}",
+        ):
+            if desfazer_ultima_acao():
+                st.toast("Última alteração desfeita!", icon="↩️")
+                st.rerun(scope="app")
+
     with st.expander("⬇️ Exportar Dados (Tabela Filtrada & Backup Completo)"):
         e1, e2, e3 = st.columns(3)
         nome_arq = re.sub(r"[^a-zA-Z0-9_-]+", "_", est.get("titulo", "estudio")).strip("_") or "estudio"
@@ -3469,7 +3524,8 @@ def renderizar_estudio_grafico() -> None:
     colunas = est["colunas"]
     col_keys = [c["key"] for c in colunas]
     col_map = {c["key"]: c for c in colunas}
-    cfg = st.session_state.get("config_grafico") or gerar_config_grafico_padrao(est)
+    cfg = json.loads(json.dumps(st.session_state.get("config_grafico") or gerar_config_grafico_padrao(est)))
+    cfg_antes_snap = json.loads(json.dumps(cfg))
     bseq = st.session_state.get("bridge_seq", 1)
     wseq = st.session_state.get("_graf_wseq", 1)
     gseq = f"{bseq}_{wseq}"
@@ -3494,6 +3550,7 @@ def renderizar_estudio_grafico() -> None:
         btn_cols = st.columns(min(4, max(1, len(visoes_alt) + 1)))
         with btn_cols[0]:
             if st.button("↺ Restaurar Padrão da IA", use_container_width=True, key=f"btn_restaurar_graf_ia_{gseq}"):
+                salvar_snapshot_undo("Antes de restaurar padrão da IA", config_override=cfg_antes_snap)
                 st.session_state["config_grafico"] = gerar_config_grafico_padrao(est)
                 _limpar_widgets_estado_estudio(apenas_grafico=True)
                 st.session_state["_graf_wseq"] = wseq + 1
@@ -3505,6 +3562,7 @@ def renderizar_estudio_grafico() -> None:
                 nome_v = vis.get("nome") or f"Visão {idx_v + 1}"
                 with btn_cols[(idx_v + 1) % len(btn_cols)]:
                     if st.button(f"✨ {nome_v}", use_container_width=True, key=f"btn_vis_alt_{idx_v}_{gseq}"):
+                        salvar_snapshot_undo(f"Antes de aplicar visão '{nome_v}'", config_override=cfg_antes_snap)
                         novo_cfg = dict(cfg)
                         if vis.get("eixo_x") in col_keys:
                             novo_cfg["eixo_x"] = vis["eixo_x"]
@@ -3521,7 +3579,8 @@ def renderizar_estudio_grafico() -> None:
                         registrar_changelog(f"Aplicou visão alternativa '{nome_v}' no gráfico")
                         st.rerun()
 
-        exp_c1, exp_c2 = st.columns([1.8, 2.2], vertical_alignment="center")
+        exp_c1, exp_c2, exp_c_undo = st.columns([1.8, 1.5, 0.9], vertical_alignment="center")
+        ph_undo_graf = exp_c_undo.empty()
         modo_exp_novo = exp_c1.toggle(
             "⛶ Expandir Gráfico + Controles (Tela Cheia)",
             value=bool(cfg.get("modo_expandido")),
@@ -3579,6 +3638,7 @@ def renderizar_estudio_grafico() -> None:
                 idx_ox = op_ord_x.index(ord_x_ant) if ord_x_ant in op_ord_x else 0
                 novo_ord_x = x_c3.selectbox("↕️ Ordenar Eixo X", options=op_ord_x, index=idx_ox, key=f"graf_ord_x_{gseq}")
                 if novo_ord_x != ord_x_ant:
+                    salvar_snapshot_undo("Antes de ordenar Eixo X do gráfico", config_override=cfg_antes_snap)
                     cfg["ordenacao_eixo_x"] = novo_ord_x
                     if novo_ord_x != "Ordem da tabela":
                         for s_item in (cfg.get("series") or []):
@@ -3662,6 +3722,7 @@ def renderizar_estudio_grafico() -> None:
                         key=f"inp_qtd_add_series_{gseq}",
                     )
                     if a_c2.button("✅ Confirmar", type="primary", use_container_width=True, key=f"btn_conf_add_series_{gseq}"):
+                        salvar_snapshot_undo("Antes de adicionar série(s) ao gráfico", config_override=cfg_antes_snap)
                         pal = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA", "#FB7185", "#2DD4BF"]
                         adicionadas = []
                         for _ in range(int(qtd_add_s)):
@@ -3700,6 +3761,7 @@ def renderizar_estudio_grafico() -> None:
                         if len(idxs_rem) >= len(series_at):
                             st.warning("Mantenha pelo menos 1 série no gráfico.")
                         else:
+                            salvar_snapshot_undo("Antes de remover série(s) do gráfico", config_override=cfg_antes_snap)
                             removidas_lbl = [f"Série {i + 1} ({series_at[i].get('coluna')})" for i in idxs_rem]
                             cfg["series"] = [s for i, s in enumerate(series_at) if i not in set(idxs_rem)]
                             st.session_state["config_grafico"] = cfg
@@ -3761,6 +3823,7 @@ def renderizar_estudio_grafico() -> None:
                     novas_series.append({"coluna": c_sel, "tipo": t_sel, "ordem": o_sel, "eixo_y": e_sel, "cor": cor_sel})
 
                 if ord_alterada_idx is not None:
+                    salvar_snapshot_undo("Antes de ordenar série do gráfico", config_override=cfg_antes_snap)
                     for i_ns, s_ns in enumerate(novas_series):
                         s_ns["ordem"] = ord_alterada_val if i_ns == ord_alterada_idx else "—"
                     cfg["series"] = novas_series
@@ -3784,30 +3847,64 @@ def renderizar_estudio_grafico() -> None:
                 if eh_painel_lateral:
                     a_c1 = st.container()
                     a_c2 = st.container()
-                    a_c3, a_c4 = st.columns(2, vertical_alignment="bottom")
                 else:
-                    a_c1, a_c2, a_c3, a_c4 = st.columns([2.4, 1.1, 1.3, 1.4], vertical_alignment="bottom")
+                    a_c1, a_c2 = st.columns([2.6, 1.2], vertical_alignment="bottom")
 
                 cfg["titulo_grafico"] = a_c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key=f"graf_titulo_{gseq}")
                 cfg["top_n"] = a_c2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key=f"graf_top_n_{gseq}")
-                cfg["altura"] = a_c3.slider(
+
+                auto_dim_novo = st.toggle(
+                    "🪄 Ajustar Altura e Largura Automaticamente",
+                    value=bool(cfg.get("auto_dimensoes")),
+                    key=f"graf_auto_dim_{gseq}",
+                    help="Ajusta automaticamente altura e largura ideais de acordo com o número de itens e o tipo de gráfico.",
+                )
+                cfg["auto_dimensoes"] = auto_dim_novo
+
+                df_est_dim = df_fonte
+                if cfg.get("filtro_categorias") and cfg["eixo_x"] in df_est_dim.columns:
+                    df_est_dim = df_est_dim[df_est_dim[cfg["eixo_x"]].astype(str).isin([str(x) for x in cfg["filtro_categorias"]])]
+                if (cfg.get("agregacao") or "Nenhum (bruto)") != "Nenhum (bruto)" and cfg["eixo_x"] in df_est_dim.columns:
+                    qtd_est_pts = int(df_est_dim[cfg["eixo_x"]].nunique(dropna=False))
+                else:
+                    qtd_est_pts = len(df_est_dim)
+                if int(cfg.get("top_n") or 0) > 0:
+                    qtd_est_pts = min(qtd_est_pts, int(cfg["top_n"]))
+                tipos_dim = [s.get("tipo", "Barras Verticais") for s in (cfg.get("series") or [])]
+                tem_bh_dim = any(t == "Barras Horizontais" for t in tipos_dim)
+                eh_cart_dim = (tipos_dim[0] if tipos_dim else "Barras Verticais") not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
+
+                if auto_dim_novo:
+                    alt_calc, larg_calc = calcular_dimensoes_ideais_grafico(qtd_est_pts, tem_bh_dim, eh_cart_dim)
+                    cfg["altura"] = alt_calc
+                    cfg["largura"] = larg_calc
+
+                d_c1, d_c2 = st.columns(2, vertical_alignment="bottom")
+                alt_val_slider = int(cfg.get("altura") or 480)
+                larg_val_slider = int(cfg.get("largura") or 0)
+                alt_sl = d_c1.slider(
                     "Altura (px)",
                     min_value=280,
                     max_value=4500,
-                    value=int(cfg.get("altura") or 480),
+                    value=max(280, min(4500, alt_val_slider)),
                     step=20,
-                    key=f"graf_altura_{gseq}",
-                    help="Em Barras Horizontais com muitos itens, aumente a altura (ex.: 2500–3600 px) para mostrar todos os rótulos com folga.",
+                    disabled=auto_dim_novo,
+                    key=f"graf_altura_{gseq}_{'auto_' + str(alt_val_slider) if auto_dim_novo else 'man'}",
+                    help="Em Barras Horizontais com muitos itens, aumente a altura (ex.: 2500–3600 px) ou ative o ajuste automático.",
                 )
-                cfg["largura"] = a_c4.slider(
+                larg_sl = d_c2.slider(
                     "Largura (px) (0 = Auto 100%)",
                     min_value=0,
                     max_value=4500,
-                    value=int(cfg.get("largura") or 0),
+                    value=max(0, min(4500, larg_val_slider)),
                     step=50,
-                    key=f"graf_largura_{gseq}",
+                    disabled=auto_dim_novo,
+                    key=f"graf_largura_{gseq}_{'auto_' + str(larg_val_slider) if auto_dim_novo else 'man'}",
                     help="0 usa 100% da largura da tela. Valores maiores habilitam rolagem horizontal no gráfico (ótimo para 190+ países).",
                 )
+                if not auto_dim_novo:
+                    cfg["altura"] = alt_sl
+                    cfg["largura"] = larg_sl
 
                 at1, at2 = st.columns(2)
                 cfg["mostrar_rotulos"] = at1.toggle("🏷️ Rótulos nos dados", value=bool(cfg.get("mostrar_rotulos")), key=f"graf_rot_{gseq}")
@@ -3828,18 +3925,22 @@ def renderizar_estudio_grafico() -> None:
                 st.caption(f"💡 Dica para **Barras Horizontais** ({qtd_pts} itens): aumente a **Altura (px)** para ~{min(4500, qtd_pts * 18)} px ou ative **📋 Mostrar todos os nomes** para listar cada país sem pular rótulos.")
 
             if alerta_escala:
-                st.warning("As séries selecionadas possuem magnitudes muito diferentes no mesmo eixo (>12x). Escolha um ajuste rápido:")
+                st.info("💡 As séries no mesmo eixo têm magnitudes muito diferentes (>12x), o que achata a série menor. Recomendamos usar **2 Eixos Y independentes** (cada um com sua cor e escala):")
                 al1, al2 = st.columns(2)
-                if al1.button("⚖️ Ativar Eixo Duplo (Esquerdo/Direito)", use_container_width=True, key=f"btn_fix_eixo_duplo_{gseq}"):
+                if al1.button("⚖️ Usar 2 Eixos Y (Esquerdo + Direito)", use_container_width=True, key=f"btn_fix_eixo_duplo_{gseq}"):
+                    salvar_snapshot_undo("Antes de ativar 2 Eixos Y no gráfico", config_override=cfg_antes_snap)
                     cfg["escala"] = "Eixo Duplo"
                     if len(cfg["series"]) > 1:
-                        cfg["series"][1]["eixo_y"] = "Direito"
+                        cfg["series"][0]["eixo_y"] = "Esquerdo"
+                        for s_rem in cfg["series"][1:]:
+                            s_rem["eixo_y"] = "Direito"
                     st.session_state["config_grafico"] = cfg
                     _limpar_widgets_estado_estudio(apenas_grafico=True)
                     st.session_state["_graf_wseq"] = wseq + 1
-                    registrar_changelog("Ativou Eixo Duplo no gráfico devido a diferença de magnitudes")
+                    registrar_changelog("Ativou 2 Eixos Y (Esquerdo/Direito) no gráfico")
                     st.rerun()
                 if al2.button("📐 Normalizar Séries (0–100%)", use_container_width=True, key=f"btn_fix_norm_{gseq}"):
+                    salvar_snapshot_undo("Antes de normalizar séries do gráfico", config_override=cfg_antes_snap)
                     cfg["escala"] = "Normalizado (0-100%)"
                     st.session_state["config_grafico"] = cfg
                     _limpar_widgets_estado_estudio(apenas_grafico=True)
@@ -3851,6 +3952,8 @@ def renderizar_estudio_grafico() -> None:
                 st.info(av)
 
             larg_px = int(cfg.get("largura") or 0)
+            if bool(cfg.get("auto_dimensoes")) and getattr(fig.layout, "width", None):
+                larg_px = int(fig.layout.width)
             if larg_px > 0:
                 renderizar_grafico_largura_personalizada(fig, larg_px)
             else:
@@ -3877,13 +3980,29 @@ def renderizar_estudio_grafico() -> None:
             col_ctrl_lat, col_graf_lat = st.columns([1.05, 2.35], gap="medium", vertical_alignment="top")
             with col_ctrl_lat:
                 _renderizar_controles_grafico()
+            if json.dumps(cfg_antes_snap, sort_keys=True) != json.dumps(cfg, sort_keys=True):
+                salvar_snapshot_undo("Antes de alterar configuração do gráfico", config_override=cfg_antes_snap)
             st.session_state["config_grafico"] = cfg
             with col_graf_lat:
                 _renderizar_area_grafico()
         else:
             _renderizar_controles_grafico()
+            if json.dumps(cfg_antes_snap, sort_keys=True) != json.dumps(cfg, sort_keys=True):
+                salvar_snapshot_undo("Antes de alterar configuração do gráfico", config_override=cfg_antes_snap)
             st.session_state["config_grafico"] = cfg
             _renderizar_area_grafico()
+
+        hist_graf = st.session_state.get("historico_versoes") or []
+        with ph_undo_graf:
+            if st.button(
+                f"↩ Desfazer ({len(hist_graf)})",
+                use_container_width=True,
+                disabled=len(hist_graf) == 0,
+                key=f"btn_undo_graf_{gseq}",
+            ):
+                if desfazer_ultima_acao():
+                    st.toast("Última alteração desfeita!", icon="↩️")
+                    st.rerun(scope="app")
 
 
 # ==============================================================================
