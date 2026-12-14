@@ -1331,11 +1331,11 @@ def aplicar_troca_moeda_coluna(
             break
 
     fator_total = (float(taxa) if taxa else 1.0) * (float(fator_escala) if fator_escala else 1.0)
-    if alterado and converter_valores and abs(fator_total - 1.0) > 1e-12:
+    if alterado and converter_valores and abs(fator_total - 1.0) > 1e-18:
         for r in est.get("dados") or []:
             v = r.get(col_key)
             if isinstance(v, (int, float)) and not isinstance(v, bool):
-                r[col_key] = round(float(v) * fator_total, 6)
+                r[col_key] = round(float(v) * fator_total, 12)
     return alterado
 
 
@@ -1914,8 +1914,10 @@ def formatar_numero_abreviado(num: float, casas: int = 2) -> Tuple[float, str]:
 
 
 def _fmt_num_ptbr(n: float) -> str:
-    if 0 < abs(n) < 0.01:
-        s = f"{n:,.4f}".rstrip("0").rstrip(".")
+    a = abs(n)
+    if 0 < a < 0.01:
+        dec = 4 if a >= 0.0001 else (8 if a >= 1e-8 else 12)
+        s = f"{n:,.{dec}f}".rstrip("0").rstrip(".")
     else:
         s = f"{n:,.2f}"
     return s.replace(",", "X").replace(".", ",").replace("X", ".")
@@ -2890,7 +2892,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         keys_esc_alvo = [c["key"] for c in cols_escala_alvo]
         tem_moedas = len(cols_moeda) > 0
 
-        m_cols = st.columns([2.0, 1.4, 1.45, 0.95, 1.0, 1.45] if tem_moedas else [2.4, 1.8, 1.1, 1.3], vertical_alignment="bottom")
+        m_cols = st.columns([1.9, 1.3, 1.35, 1.45, 0.95, 1.4] if tem_moedas else [2.3, 1.7, 1.6, 1.2], vertical_alignment="bottom")
         col_m_sel = m_cols[0].selectbox(
             "💱 Moeda / Escala da coluna",
             options=keys_esc_alvo,
@@ -2903,6 +2905,11 @@ def renderizar_secao_tabela_e_kpis() -> None:
         else:
             moeda_at, suf_at = "", str(col_map[col_m_sel].get("unidade") or "")
         _, fator_at = extrair_escala_numerica(suf_at)
+
+        op_modo_conv = [
+            "🔄 Converter números",
+            "🏷️ Só mudar rótulo",
+        ]
 
         if tem_moedas:
             moeda_dest = m_cols[1].selectbox(
@@ -2919,12 +2926,14 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 format_func=lambda c: lbl_escalas.get(c, c),
                 key=f"moeda_esc_compact_{col_m_sel}_{bseq}",
             )
-            conv_m = m_cols[3].checkbox(
-                "Converter",
-                value=True,
+            modo_conv_sel = m_cols[3].selectbox(
+                "Ação nos números",
+                options=op_modo_conv,
+                index=0,
                 key=f"moeda_conv_compact_{col_m_sel}_{bseq}",
-                help="Converte os valores numéricos pelo câmbio e/ou fator de escala (ex.: bi → tri divide por 1.000).",
+                help="'Converter números' multiplica/divide pelo câmbio e escala (ex: R$ 29.170 bi → R$ 29,17 tri). 'Só mudar rótulo' altera apenas o texto da unidade sem mexer nos números (útil se o valor já está em trilhões e só faltou escrever 'tri').",
             )
+            conv_m = modo_conv_sel == "🔄 Converter números"
             btn_ap_col = m_cols[4]
             btn_ap_todas = m_cols[5]
         else:
@@ -2936,12 +2945,14 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 format_func=lambda c: lbl_escalas.get(c, c),
                 key=f"moeda_esc_compact_{col_m_sel}_{bseq}",
             )
-            conv_m = m_cols[2].checkbox(
-                "Converter",
-                value=True,
+            modo_conv_sel = m_cols[2].selectbox(
+                "Ação nos números",
+                options=op_modo_conv,
+                index=0,
                 key=f"moeda_conv_compact_{col_m_sel}_{bseq}",
-                help="Converte os valores numéricos pelo fator de escala escolhido.",
+                help="'Converter números' multiplica/divide pela escala escolhida. 'Só mudar rótulo' altera apenas o texto da unidade sem mexer nos números.",
             )
+            conv_m = modo_conv_sel == "🔄 Converter números"
             btn_ap_col = m_cols[3]
             btn_ap_todas = None
 
@@ -2975,41 +2986,30 @@ def renderizar_secao_tabela_e_kpis() -> None:
 
         if btn_ap_todas is not None and tem_moedas:
             if btn_ap_todas.button(
-                "🌐 Aplicar em todas",
+                "🌐 Moeda em todas",
                 use_container_width=True,
                 key=f"moeda_btn_all_compact_{bseq}",
-                help="Aplica a moeda (e a escala, se selecionada) em todas as colunas de moeda de uma vez só.",
+                help="Aplica a moeda escolhida em 'Para moeda' a todas as colunas de moeda de uma vez, preservando a escala individual de cada coluna (ex.: PIB Total em tri e PIB per Capita em unidade).",
             ):
-                mudar_moeda_all = moeda_dest != "(Manter moeda)"
-                mudar_esc_all = escala_dest != "__KEEP__"
-                if not mudar_moeda_all and not mudar_esc_all:
-                    st.toast("Selecione uma moeda e/ou escala para aplicar em todas as colunas de moeda.", icon="ℹ️")
+                if moeda_dest == "(Manter moeda)":
+                    st.toast("Selecione uma moeda em 'Para moeda' para aplicar em todas as colunas monetárias.", icon="ℹ️")
                 else:
-                    salvar_snapshot_undo("Antes de aplicar moeda/escala em todas as colunas de moeda")
+                    salvar_snapshot_undo(f"Antes de aplicar moeda {moeda_dest} em todas as colunas de moeda")
                     if modo_ed_ativo and draft_at:
                         est["colunas"] = [dict(c) for c in draft_at["colunas"]]
                         est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
                     for cm in cols_moeda:
-                        m_orig_i, suf_i = extrair_moeda_e_sufixo(cm.get("unidade", ""))
-                        _, fator_orig_i = extrair_escala_numerica(suf_i)
-                        m_alvo_i = moeda_dest if mudar_moeda_all else m_orig_i
-                        suf_alvo_i = escala_dest if mudar_esc_all else None
-                        tx_i = float(obter_taxa_cambio_aprox(m_orig_i, m_alvo_i)) if (conv_m and m_orig_i != m_alvo_i) else 1.0
-                        f_esc_i = (fator_orig_i / fator_escalas[escala_dest]) if (conv_m and mudar_esc_all and fator_escalas.get(escala_dest, 0) > 0) else 1.0
-                        aplicar_troca_moeda_coluna(est, cm["key"], m_alvo_i, suf_alvo_i, conv_m, tx_i, f_esc_i)
+                        m_orig_i, _ = extrair_moeda_e_sufixo(cm.get("unidade", ""))
+                        tx_i = float(obter_taxa_cambio_aprox(m_orig_i, moeda_dest)) if (conv_m and m_orig_i != moeda_dest) else 1.0
+                        aplicar_troca_moeda_coluna(est, cm["key"], moeda_dest, None, conv_m, tx_i, 1.0)
                     st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-                    partes_log = []
-                    if mudar_moeda_all:
-                        partes_log.append(f"moeda {moeda_dest}")
-                    if mudar_esc_all:
-                        partes_log.append(f"escala {escala_dest or 'sem escala'}")
-                    registrar_changelog(f"Aplicou {' e '.join(partes_log)} em todas as colunas de moeda")
+                    registrar_changelog(f"Aplicou moeda {moeda_dest} em todas as colunas de moeda (mantendo escala de cada coluna)")
                     st.session_state["_ed_draft"] = None
                     st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                     st.session_state["bridge_seq"] += 1
                     st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
                     _auto_sincronizar_projeto_nuvem_se_ativo()
-                    st.toast("Todas as colunas de moeda foram atualizadas!", icon="🌐")
+                    st.toast(f"Moeda {moeda_dest} aplicada em todas as colunas monetárias!", icon="🌐")
                     st.rerun(scope="app")
 
     df_filtrado = df_orig.copy()
