@@ -501,7 +501,7 @@ def restaurar_sessao_persistente() -> bool:
 
 def limpar_pkce_expirado(pkce_store: Dict[str, Any]) -> None:
     agora = time.time()
-    expirados = [k for k, v in pkce_store.items() if agora - v[1] > 900]
+    expirados = [k for k, v in pkce_store.items() if agora - v[1] > 3600]
     for k in expirados:
         pkce_store.pop(k, None)
 
@@ -578,9 +578,19 @@ def processar_retorno_oauth() -> None:
                 code_verifier = v_s
                 break
 
-        payload_troca: Dict[str, Any] = {"auth_code": str(code)}
-        if code_verifier:
-            payload_troca["code_verifier"] = code_verifier
+        if not code_verifier:
+            st.session_state.pop("oauth_google_url_cache", None)
+            st.session_state["auth_flash_error"] = (
+                "A sessão de login do Google expirou ou o servidor reiniciou. "
+                "Clique novamente em 'Entrar com Google (SSO)'."
+            )
+            st.query_params.clear()
+            return
+
+        payload_troca: Dict[str, Any] = {
+            "auth_code": str(code),
+            "code_verifier": code_verifier,
+        }
 
         resp = client.auth.exchange_code_for_session(payload_troca)
         sess = getattr(resp, "session", None)
@@ -2267,30 +2277,74 @@ def renderizar_estudio_grafico() -> None:
             col_ser_add, col_ord_graf = st.columns([2, 2], vertical_alignment="bottom")
             with col_ser_add:
                 b_add, b_rem = st.columns(2)
-                if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
-                    pal = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA"]
-                    usadas = {s["coluna"] for s in series_at}
-                    prox = next((k for k in col_keys if k not in usadas and k != cfg["eixo_x"]), col_keys[-1])
-                    series_at.append(
-                        {
-                            "coluna": prox,
-                            "tipo": "Linhas",
-                            "eixo_y": "Esquerdo",
-                            "cor": pal[len(series_at) % len(pal)],
-                        }
-                    )
-                    cfg["series"] = series_at
-                    registrar_changelog(f"Adicionou série '{col_map[prox]['label']}' ao gráfico")
+                if b_add.button("➕ Adicionar Série(s)", use_container_width=True, key="btn_add_serie"):
+                    st.session_state["_graf_painel_add_serie"] = not st.session_state.get("_graf_painel_add_serie", False)
+                    st.session_state["_graf_painel_rem_serie"] = False
                     st.rerun()
-                if b_rem.button("➖ Remover Última", use_container_width=True, disabled=len(series_at) <= 1, key="btn_rem_serie"):
-                    removida = series_at.pop()
-                    cfg["series"] = series_at
-                    registrar_changelog(f"Removeu série '{removida.get('coluna')}' do gráfico")
+                if b_rem.button("🗑️ Remover Série(s)", use_container_width=True, disabled=len(series_at) <= 1, key="btn_rem_serie"):
+                    st.session_state["_graf_painel_rem_serie"] = not st.session_state.get("_graf_painel_rem_serie", False)
+                    st.session_state["_graf_painel_add_serie"] = False
                     st.rerun()
             with col_ord_graf:
                 op_ord_g = ["Ordem da tabela", "Decrescente (Maior → Menor)", "Crescente (Menor → Maior)"]
                 idx_og = op_ord_g.index(cfg.get("ordenacao_grafico")) if cfg.get("ordenacao_grafico") in op_ord_g else 0
                 cfg["ordenacao_grafico"] = st.selectbox("↕️ Ordenação do Gráfico", options=op_ord_g, index=idx_og, key="graf_ord_dir")
+
+            if st.session_state.get("_graf_painel_add_serie"):
+                a_c1, a_c2, a_c3 = st.columns([2, 1.2, 1.2], vertical_alignment="bottom")
+                qtd_add_s = a_c1.number_input(
+                    "Número de série(s) para adicionar",
+                    min_value=1,
+                    max_value=12,
+                    value=1,
+                    step=1,
+                    key="inp_qtd_add_series",
+                )
+                if a_c2.button("✅ Confirmar", type="primary", use_container_width=True, key="btn_conf_add_series"):
+                    pal = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA", "#FB7185", "#2DD4BF"]
+                    adicionadas = []
+                    for _ in range(int(qtd_add_s)):
+                        usadas = {s["coluna"] for s in series_at}
+                        prox = next((k for k in col_keys if k not in usadas and k != cfg["eixo_x"]), col_keys[-1])
+                        series_at.append(
+                            {
+                                "coluna": prox,
+                                "tipo": "Linhas",
+                                "eixo_y": "Esquerdo",
+                                "cor": pal[len(series_at) % len(pal)],
+                            }
+                        )
+                        adicionadas.append(col_map[prox]["label"])
+                    cfg["series"] = series_at
+                    st.session_state["config_grafico"] = cfg
+                    st.session_state["_graf_painel_add_serie"] = False
+                    registrar_changelog(f"Adicionou {int(qtd_add_s)} série(s) ({', '.join(adicionadas)}) ao gráfico")
+                    st.rerun()
+                if a_c3.button("✖️ Cancelar", use_container_width=True, key="btn_canc_add_series"):
+                    st.session_state["_graf_painel_add_serie"] = False
+                    st.rerun()
+
+            if st.session_state.get("_graf_painel_rem_serie") and len(series_at) > 1:
+                r_c1, r_c2, r_c3 = st.columns([2.4, 1.1, 1.1], vertical_alignment="bottom")
+                idxs_rem = r_c1.multiselect(
+                    "Selecione a(s) série(s) que deseja remover",
+                    options=list(range(len(series_at))),
+                    format_func=lambda idx_r: f"Série {idx_r + 1}: {col_map.get(series_at[idx_r]['coluna'], {}).get('label', series_at[idx_r]['coluna'])}",
+                    key="ms_rem_series",
+                )
+                if r_c2.button("🗑️ Remover", type="primary", use_container_width=True, disabled=not idxs_rem, key="btn_conf_rem_series"):
+                    if len(idxs_rem) >= len(series_at):
+                        st.warning("Mantenha pelo menos 1 série no gráfico.")
+                    else:
+                        removidas_lbl = [f"Série {i + 1} ({series_at[i].get('coluna')})" for i in idxs_rem]
+                        cfg["series"] = [s for i, s in enumerate(series_at) if i not in set(idxs_rem)]
+                        st.session_state["config_grafico"] = cfg
+                        st.session_state["_graf_painel_rem_serie"] = False
+                        registrar_changelog(f"Removeu série(s) {', '.join(removidas_lbl)} do gráfico")
+                        st.rerun()
+                if r_c3.button("✖️ Cancelar", use_container_width=True, key="btn_canc_rem_series"):
+                    st.session_state["_graf_painel_rem_serie"] = False
+                    st.rerun()
 
             tipos_disponiveis = [
                 "Barras Verticais",
@@ -2422,7 +2476,10 @@ def renderizar_tela_login() -> None:
                 st.rerun()
             return
 
-        if not st.session_state.get("oauth_google_url_cache"):
+        pkce_store_at = obter_infra_supabase().get("pkce_store", {})
+        url_cache_at = st.session_state.get("oauth_google_url_cache") or ""
+        m_sid_cache = re.search(r"sid=([a-f0-9]+)", url_cache_at)
+        if not url_cache_at or not m_sid_cache or m_sid_cache.group(1) not in pkce_store_at:
             st.session_state["oauth_google_url_cache"] = gerar_url_google_sso(url, key, redirect_url)
 
         oauth_url = st.session_state.get("oauth_google_url_cache")
