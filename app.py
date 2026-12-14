@@ -6,7 +6,6 @@ import os
 import re
 import time
 import uuid
-import concurrent.futures
 from datetime import datetime
 import unicodedata
 import urllib.request
@@ -1297,250 +1296,6 @@ def obter_taxa_cambio_aprox(moeda_orig: str, moeda_dest: str) -> float:
     return round(r_d / r_o, 4) if r_o else 1.0
 
 
-_MAPA_PAISES_PT: Dict[str, str] = {
-    "BRA": "Brasil",
-    "USA": "Estados Unidos",
-    "CHN": "China",
-    "ARG": "Argentina",
-    "DEU": "Alemanha",
-    "JPN": "Japão",
-    "GBR": "Reino Unido",
-    "FRA": "França",
-    "ITA": "Itália",
-    "ESP": "Espanha",
-    "PRT": "Portugal",
-    "CAN": "Canadá",
-    "MEX": "México",
-    "CHL": "Chile",
-    "COL": "Colômbia",
-    "URY": "Uruguai",
-    "PRY": "Paraguai",
-    "PER": "Peru",
-    "IND": "Índia",
-    "RUS": "Rússia",
-    "AUS": "Austrália",
-    "KOR": "Coreia do Sul",
-    "ZAF": "África do Sul",
-    "TUR": "Turquia",
-    "SAU": "Arábia Saudita",
-    "CHE": "Suíça",
-    "NOR": "Noruega",
-    "SWE": "Suécia",
-    "NLD": "Países Baixos",
-    "POL": "Polônia",
-    "IDN": "Indonésia",
-}
-
-
-def _http_get_json(url: str, timeout: float = 14.0) -> Optional[Any]:
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        return None
-
-
-def _to_float_opt(val: Any) -> Optional[float]:
-    if val is None or val == "":
-        return None
-    try:
-        f = float(val)
-        return None if (math.isnan(f) or math.isinf(f)) else round(f, 2)
-    except Exception:
-        return None
-
-
-def carregar_serie_historica_global_fmi_wb(ano_ini: int = 1995, ano_fim: int = 2026) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Busca séries históricas (1995-2026) de todos os países via APIs oficiais do FMI e Banco Mundial."""
-    a_ini = max(1980, min(int(ano_ini), int(ano_fim)))
-    a_fim = max(a_ini, min(2030, int(ano_fim)))
-
-    urls = {
-        "wb_countries": "https://api.worldbank.org/v2/country?format=json&per_page=400",
-        "imf_prim": "https://www.imf.org/external/datamapper/api/v1/GGXONLB_NGDP",
-        "imf_nom": "https://www.imf.org/external/datamapper/api/v1/GGXCNL_NGDP",
-        "imf_infl": "https://www.imf.org/external/datamapper/api/v1/PCPIPCH",
-        "imf_div": "https://www.imf.org/external/datamapper/api/v1/GGXWDG_NGDP",
-        "wb_lend": f"https://api.worldbank.org/v2/country/all/indicator/FR.INR.LEND?format=json&per_page=20000&date={a_ini}:{a_fim}",
-        "wb_dpst": f"https://api.worldbank.org/v2/country/all/indicator/FR.INR.DPST?format=json&per_page=20000&date={a_ini}:{a_fim}",
-        "wb_rinr": f"https://api.worldbank.org/v2/country/all/indicator/FR.INR.RINR?format=json&per_page=20000&date={a_ini}:{a_fim}",
-        "wb_cpi": f"https://api.worldbank.org/v2/country/all/indicator/FP.CPI.TOTL.ZG?format=json&per_page=20000&date={a_ini}:{a_fim}",
-    }
-
-    respostas: Dict[str, Any] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
-        fut_map = {ex.submit(_http_get_json, u, 16.0): k for k, u in urls.items()}
-        for fut in concurrent.futures.as_completed(fut_map):
-            k = fut_map[fut]
-            try:
-                respostas[k] = fut.result()
-            except Exception:
-                respostas[k] = None
-
-    paises_iso: Dict[str, str] = {}
-    wb_c_raw = respostas.get("wb_countries")
-    if isinstance(wb_c_raw, list) and len(wb_c_raw) > 1 and isinstance(wb_c_raw[1], list):
-        for item in wb_c_raw[1]:
-            if not isinstance(item, dict):
-                continue
-            reg_id = str((item.get("region") or {}).get("id") or "")
-            iso3 = str(item.get("id") or "").strip().upper()
-            nome = str(item.get("name") or "").strip()
-            if iso3 and len(iso3) == 3 and reg_id != "NA" and nome:
-                paises_iso[iso3] = _MAPA_PAISES_PT.get(iso3, nome)
-
-    if not paises_iso:
-        imf_c = _http_get_json("https://www.imf.org/external/datamapper/api/v1/countries", 12.0)
-        if isinstance(imf_c, dict) and isinstance(imf_c.get("countries"), dict):
-            for iso3, info in imf_c["countries"].items():
-                if len(iso3) == 3 and isinstance(info, dict) and info.get("label"):
-                    paises_iso[iso3] = _MAPA_PAISES_PT.get(iso3, str(info["label"]))
-
-    if not paises_iso:
-        return None, "Não foi possível obter a lista de países das APIs do FMI/Banco Mundial no momento."
-
-    def _extr_imf(resp_obj: Any, code: str) -> Dict[str, Dict[str, float]]:
-        vals = (resp_obj or {}).get("values") if isinstance(resp_obj, dict) else None
-        mapa = (vals or {}).get(code) if isinstance(vals, dict) else None
-        return mapa if isinstance(mapa, dict) else {}
-
-    def _extr_wb(resp_obj: Any) -> Dict[Tuple[str, str], float]:
-        out: Dict[Tuple[str, str], float] = {}
-        if isinstance(resp_obj, list) and len(resp_obj) > 1 and isinstance(resp_obj[1], list):
-            for row in resp_obj[1]:
-                if not isinstance(row, dict):
-                    continue
-                iso3 = str(row.get("countryiso3code") or "").strip().upper()
-                yr = str(row.get("date") or "").strip()
-                fv = _to_float_opt(row.get("value"))
-                if iso3 and yr and fv is not None:
-                    out[(iso3, yr)] = fv
-        return out
-
-    m_prim = _extr_imf(respostas.get("imf_prim"), "GGXONLB_NGDP")
-    m_nom = _extr_imf(respostas.get("imf_nom"), "GGXCNL_NGDP")
-    m_imf_inf = _extr_imf(respostas.get("imf_infl"), "PCPIPCH")
-    m_div = _extr_imf(respostas.get("imf_div"), "GGXWDG_NGDP")
-    m_lend = _extr_wb(respostas.get("wb_lend"))
-    m_dpst = _extr_wb(respostas.get("wb_dpst"))
-    m_rinr = _extr_wb(respostas.get("wb_rinr"))
-    m_cpi = _extr_wb(respostas.get("wb_cpi"))
-
-    anos_lista = [str(y) for y in range(a_ini, a_fim + 1)]
-    dados: List[Dict[str, Any]] = []
-    for iso3, nome_p in sorted(paises_iso.items(), key=lambda kv: kv[1]):
-        p_prim = m_prim.get(iso3) or {}
-        p_nom = m_nom.get(iso3) or {}
-        p_inf = m_imf_inf.get(iso3) or {}
-        p_div = m_div.get(iso3) or {}
-
-        for yr in anos_lista:
-            v_prim = _to_float_opt(p_prim.get(yr))
-            v_nom = _to_float_opt(p_nom.get(yr))
-            v_juros = m_lend.get((iso3, yr))
-            if v_juros is None:
-                v_juros = m_dpst.get((iso3, yr))
-            v_inf = _to_float_opt(p_inf.get(yr))
-            if v_inf is None:
-                v_inf = m_cpi.get((iso3, yr))
-            v_div = _to_float_opt(p_div.get(yr))
-            if v_juros is not None and v_inf is not None:
-                v_real = round(v_juros - v_inf, 2)
-            else:
-                v_real = m_rinr.get((iso3, yr))
-
-            if all(v is None for v in (v_prim, v_nom, v_juros, v_inf, v_real, v_div)):
-                continue
-
-            dados.append(
-                {
-                    "pais": nome_p,
-                    "iso3": iso3,
-                    "ano": yr,
-                    "resultado_primario_pib": v_prim,
-                    "resultado_nominal_pib": v_nom,
-                    "taxa_juros_pct": v_juros,
-                    "inflacao_pct": v_inf,
-                    "juros_real_pct": v_real,
-                    "divida_bruta_pib": v_div,
-                }
-            )
-
-    if not dados:
-        return None, "As APIs do FMI e Banco Mundial não retornaram registros no momento. Tente novamente."
-
-    pais_padrao = "Brasil" if any(r["pais"] == "Brasil" for r in dados) else dados[0]["pais"]
-    estrutura = {
-        "titulo": f"Série Histórica Fiscal, Inflação e Juros Globais ({a_ini}–{a_fim})",
-        "resumo_contexto": "Dados oficiais anuais de todos os países disponíveis (FMI WEO/Fiscal Monitor + Banco Mundial). Selecione qualquer país no gráfico para comparar.",
-        "data_referencia": f"{a_ini}–{a_fim}",
-        "fontes": [
-            "FMI DataMapper (WEO / Fiscal Monitor: GGXONLB_NGDP, GGXCNL_NGDP, PCPIPCH, GGXWDG_NGDP)",
-            "Banco Mundial Open Data (FR.INR.LEND, FR.INR.DPST, FR.INR.RINR, FP.CPI.TOTL.ZG)",
-        ],
-        "colunas": [
-            {"key": "pais", "label": "País", "type": "text", "unidade": "", "direcao_ideal": "neutro"},
-            {"key": "iso3", "label": "ISO3", "type": "text", "unidade": "", "direcao_ideal": "neutro"},
-            {"key": "ano", "label": "Ano", "type": "text", "unidade": "", "direcao_ideal": "neutro"},
-            {"key": "resultado_primario_pib", "label": "Resultado Primário (% PIB)", "type": "percent", "unidade": "%", "direcao_ideal": "maior"},
-            {"key": "resultado_nominal_pib", "label": "Resultado Nominal (% PIB)", "type": "percent", "unidade": "%", "direcao_ideal": "maior"},
-            {"key": "taxa_juros_pct", "label": "Taxa de Juros (% a.a.)", "type": "percent", "unidade": "%", "direcao_ideal": "neutro"},
-            {"key": "inflacao_pct", "label": "Inflação (% a.a.)", "type": "percent", "unidade": "%", "direcao_ideal": "menor"},
-            {"key": "juros_real_pct", "label": "Taxa de Juros Real (% a.a.)", "type": "percent", "unidade": "%", "direcao_ideal": "neutro"},
-            {"key": "divida_bruta_pib", "label": "Dívida Bruta (% PIB)", "type": "percent", "unidade": "%", "direcao_ideal": "menor"},
-        ],
-        "dados": dados,
-        "sugestoes": {
-            "ordenacao_padrao": {"coluna": "ano", "direcao": "asc"},
-            "grafico_padrao": {
-                "titulo_grafico": f"Déficit/Superávit Primário e Juros ({a_ini}–{a_fim})",
-                "subtitulo": "Barras = Resultado Primário (% PIB: verde = superávit, vermelho = déficit) · Linha = Taxa de Juros (% a.a.)",
-                "eixo_x": "ano",
-                "entidade_coluna": "pais",
-                "entidade_valor": pais_padrao,
-                "series": [
-                    {"coluna": "resultado_primario_pib", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#22C55E", "colorir_por_sinal": True},
-                    {"coluna": "taxa_juros_pct", "tipo": "Linhas", "eixo_y": "Direito", "cor": "#38BDF8", "colorir_por_sinal": False},
-                ],
-                "escala": "Eixo Duplo",
-                "mostrar_todos_x": False,
-                "top_n": 0,
-            },
-            "visoes_alternativas": [
-                {
-                    "nome": "Juros vs Juros Real",
-                    "eixo_x": "ano",
-                    "series": [
-                        {"coluna": "taxa_juros_pct", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8", "colorir_por_sinal": False},
-                        {"coluna": "juros_real_pct", "tipo": "Linhas", "eixo_y": "Esquerdo", "cor": "#FBBF24", "colorir_por_sinal": False},
-                    ],
-                    "escala": "Bruto",
-                },
-                {
-                    "nome": "Nominal vs Primário",
-                    "eixo_x": "ano",
-                    "series": [
-                        {"coluna": "resultado_nominal_pib", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#22C55E", "colorir_por_sinal": True},
-                        {"coluna": "resultado_primario_pib", "tipo": "Linhas", "eixo_y": "Esquerdo", "cor": "#38BDF8", "colorir_por_sinal": False},
-                    ],
-                    "escala": "Bruto",
-                },
-                {
-                    "nome": "Dívida Bruta (% PIB)",
-                    "eixo_x": "ano",
-                    "series": [
-                        {"coluna": "divida_bruta_pib", "tipo": "Área", "eixo_y": "Esquerdo", "cor": "#A78BFA", "colorir_por_sinal": False},
-                        {"coluna": "resultado_nominal_pib", "tipo": "Linhas", "eixo_y": "Direito", "cor": "#FB7185", "colorir_por_sinal": False},
-                    ],
-                    "escala": "Eixo Duplo",
-                },
-            ],
-        },
-    }
-    return normalizar_payload_estudio(estrutura), None
-
-
 def aplicar_troca_moeda_coluna(
     est: Dict[str, Any],
     col_key: str,
@@ -1876,10 +1631,10 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
 3. REGRA DE ENTREGA EM ETAPAS (ANTI-CORTE PARA RESPOSTAS GRANDES):
    - Avalie o tamanho total do JSON (nº de registros × nº de colunas).
    - Se tudo couber com folga em uma única resposta (ex.: até ~25 registros com poucas colunas, ou até ~12 registros se houver 10+ colunas), retorne TUDO de uma vez com "paginacao": { "etapa_atual": 1, "total_etapas_estimado": 1, "tem_mais": false }.
-   - Se o pedido exigir muitos registros (ex.: todos os países do mundo, séries históricas longas, listas extensas) ou muitas colunas por item, NUNCA recuse ou devolva apenas um aviso de limitação:
-     * Divida obrigatoriamente em ETAPAS (lotes seguros de ~15 a 25 registros por etapa, ou ~10 a 15 registros quando houver 12+ colunas).
-     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo apenas o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true).
-     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de registros inéditos, usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false na última etapa). Não repita "colunas", "sugestoes" nem registros já enviados.
+   - PROIBIDO RECUSAR OU ENVIAR AVISO DE LIMITAÇÃO: Mesmo que o pedido exija centenas/milhares de registros (ex.: todos os países do mundo × vários anos de série histórica), NUNCA devolva um JSON explicando que não é possível e NUNCA reduza para 1 país só:
+     * Divida obrigatoriamente em ETAPAS (lotes seguros de ~20 a 35 registros por etapa, ex.: 1 a 2 países completos por etapa, ou ~15 a 25 registros se houver 10+ colunas).
+     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true e "proximo_recorte" indicando os próximos países/períodos).
+     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de registros inéditos, usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false somente quando concluir todos os países/itens). Não repita "colunas", "sugestoes" nem registros já enviados.
    - Dica de economia de caracteres: compacte cada objeto de "dados" em uma única linha e use null para dados indisponíveis.
 4. REGRA DE MOEDA PADRÃO E ESCALA:
    - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão, salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
@@ -1909,6 +1664,8 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
       "titulo_grafico": "Título do Gráfico Principal",
       "subtitulo": "Subtítulo opcional explicando barras/linhas/unidades",
       "eixo_x": "key_coluna_x",
+      "entidade_coluna": "key_coluna_entidade_ou_pais_se_houver_varios_paises_por_ano_ou_vazio",
+      "entidade_valor": "Ex: Brasil (ou vazio se não houver coluna de entidade)",
       "series": [
         { "coluna": "key_coluna_y", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8", "colorir_por_sinal": false }
       ],
@@ -4767,30 +4524,6 @@ def renderizar_app_principal() -> None:
                     "periodicidade": hist_freq,
                     "colorir_por_sinal": hist_sinal,
                 }
-                if st.button(
-                    "🌐 Importar Série Histórica Global Oficial (FMI + Banco Mundial · Todos os Países, 1995–2026)",
-                    type="primary",
-                    use_container_width=True,
-                    key="btn_importar_fmi_wb_hist",
-                    help="Busca diretamente dos servidores oficiais do FMI e do Banco Mundial os dados de Resultado Primário, Resultado Nominal, Taxa de Juros, Inflação, Juros Reais e Dívida Bruta para todos os países disponíveis.",
-                ):
-                    with st.spinner("Baixando séries históricas oficiais (1995–2026) do FMI e Banco Mundial para todos os países..."):
-                        try:
-                            a_i = int(re.sub(r"\D", "", hist_ini) or 1995)
-                        except Exception:
-                            a_i = 1995
-                        try:
-                            a_f = int(re.sub(r"\D", "", hist_fim) or 2026)
-                        except Exception:
-                            a_f = 2026
-                        est_glob, err_glob = carregar_serie_historica_global_fmi_wb(a_i, a_f)
-                    if err_glob or not est_glob:
-                        st.error(err_glob or "Não foi possível carregar os dados do FMI/Banco Mundial.")
-                    else:
-                        salvar_snapshot_undo("Antes de importar Série Histórica Global (FMI + Banco Mundial)")
-                        aplicar_estrutura_estudio(est_glob, limpar_changelog=True, incrementar_seq=True)
-                        st.toast(f"Série Histórica Global carregada ({len(est_glob['dados'])} registros)!", icon="🌐")
-                        st.rerun()
 
             if _cg_image_paste_comp is not None:
                 res_img_novo = _cg_image_paste_comp(
