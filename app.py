@@ -194,10 +194,17 @@ st.markdown(CSS_GLOBAL, unsafe_allow_html=True)
 # 2. SUPABASE CLIENT, PKCE STORE, PERSISTÊNCIA DE SESSÃO (COOKIES) E AUTH
 # ==============================================================================
 COOKIE_AUTH_NAME = "cg_sb_rt"
-_AUTH_COMP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cg_auth_bridge")
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_AUTH_COMP_DIR = os.path.join(_BASE_DIR, "cg_auth_bridge")
 _cg_auth_storage_comp = (
     components.declare_component("cg_auth_storage", path=_AUTH_COMP_DIR)
     if os.path.isdir(_AUTH_COMP_DIR)
+    else None
+)
+_TABLE_COMP_DIR = os.path.join(_BASE_DIR, "cg_table_editor")
+_cg_table_editor_comp = (
+    components.declare_component("cg_table_editor", path=_TABLE_COMP_DIR)
+    if os.path.isdir(_TABLE_COMP_DIR)
     else None
 )
 
@@ -1156,8 +1163,13 @@ def inicializar_estado() -> None:
         "projetos_carregados_flag": False,
         "mostrar_renomear_proj": False,
         "_tgl_ed_seq": 0,
+        "_ed_session_seq": 1,
         "_confirmar_descarte_edicao": False,
         "_col_remover_confirmar": None,
+        "_ed_painel_col_aberto": False,
+        "_ed_painel_col_key": "",
+        "_last_table_action_seq": "",
+        "_ed_draft": None,
         "ultimo_pedido_ia": "",
         "ultimo_tema_ia": "",
     }
