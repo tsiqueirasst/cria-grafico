@@ -2337,6 +2337,8 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 if (isinstance(draft_fin, dict) and draft_fin.get("token") == ed_token and isinstance(draft_fin.get("dados"), list))
                 else dados_ed
             )
+            ordem_ant = [c["key"] for c in est["colunas"]]
+            ordem_nova = [c.get("key") for c in cols_fin]
             ant_labels = {c["key"]: c["label"] for c in est["colunas"]}
             renomeadas = []
             adicionadas_c = []
@@ -2361,6 +2363,9 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 registrar_changelog(f"Adicionou coluna(s) na tabela: {', '.join(adicionadas_c)}")
             if renomeadas:
                 registrar_changelog(f"Renomeou coluna(s) na tabela: {', '.join(renomeadas)}")
+            if ordem_ant != ordem_nova:
+                nomes_ord = [str(c.get("label") or c.get("key")) for c in cols_fin]
+                registrar_changelog(f"Reordenou as colunas da tabela: {', '.join(nomes_ord)}")
             registrar_changelog(f"Editou diretamente os dados/linhas da tabela (agora com {len(regs_fin)} registros)")
             st.session_state["bridge_seq"] += 1
             st.toast("Edições salvas na tabela!", icon="✅")
