@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: #F8FAFC;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+    }
+    .cg-paste-box {
+      border: 1.5px dashed rgba(56, 189, 248, 0.45);
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.72);
+      padding: 9px 12px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .cg-paste-box.dragover,
+    .cg-paste-box:focus-within {
+      border-color: #38BDF8;
+      background: rgba(15, 33, 74, 0.82);
+      outline: none;
+    }
+    .cg-paste-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .cg-paste-hint {
+      color: #CBD5E1;
+      font-size: 12.5px;
+      line-height: 1.35;
+    }
+    .cg-paste-hint b { color: #7DD3FC; }
+    .cg-paste-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .cg-btn {
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(2, 132, 199, 0.22);
+      color: #E0F2FE;
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cg-btn:hover { background: rgba(2, 132, 199, 0.42); }
+    .cg-btn-clear {
+      border-color: rgba(244, 63, 94, 0.45);
+      background: rgba(244, 63, 94, 0.16);
+      color: #FDA4AF;
+    }
+    .cg-btn-clear:hover { background: rgba(244, 63, 94, 0.34); }
+    .cg-thumbs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .cg-thumb {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: rgba(8, 16, 36, 0.9);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 8px;
+      padding: 4px 26px 4px 4px;
+      max-width: 240px;
+    }
+    .cg-thumb img {
+      width: 54px;
+      height: 54px;
+      object-fit: cover;
+      border-radius: 5px;
+      background: #020617;
+      flex-shrink: 0;
+    }
+    .cg-thumb-meta {
+      min-width: 0;
+      font-size: 11px;
+      color: #94A3B8;
+      line-height: 1.25;
+    }
+    .cg-thumb-name {
+      color: #E2E8F0;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 140px;
+    }
+    .cg-thumb-del {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      border: 1px solid rgba(244, 63, 94, 0.4);
+      background: rgba(15, 23, 42, 0.9);
+      color: #FDA4AF;
+      font-size: 11px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0;
+    }
+    .cg-thumb-del:hover { background: rgba(244, 63, 94, 0.35); }
+    .cg-status {
+      font-size: 11.5px;
+      color: #4ADE80;
+      margin-top: 5px;
+    }
+  </style>
+</head>
+<body>
+  <div id="pasteBox" class="cg-paste-box" tabindex="0" title="Clique aqui ou na caixa de texto acima e aperte Ctrl+V para colar uma imagem">
+    <div class="cg-paste-top">
+      <div class="cg-paste-hint">
+        🖼️ <b>Colar imagem (Ctrl+V):</b> copie um print/gráfico/tabela e aperte <b>Ctrl+V</b> (aqui ou na caixa acima), ou arraste/anexe até 4 imagens para a IA analisar.
+      </div>
+      <div class="cg-paste-actions">
+        <button type="button" id="btnPick" class="cg-btn">📁 Anexar</button>
+        <button type="button" id="btnClear" class="cg-btn cg-btn-clear" style="display:none;">🗑️ Limpar</button>
+      </div>
+    </div>
+    <input id="fileInput" type="file" accept="image/*" multiple style="display:none;" />
+    <div id="thumbs" class="cg-thumbs" style="display:none;"></div>
+    <div id="statusMsg" class="cg-status" style="display:none;"></div>
+  </div>
+
+<script>
+(function () {
+  var MAX_IMGS = 4;
+  var state = {
+    images: [],
+    emitSeq: 0,
+    lastResetSeq: null
+  };
+
+  var pasteBox = document.getElementById("pasteBox");
+  var btnPick = document.getElementById("btnPick");
+  var btnClear = document.getElementById("btnClear");
+  var fileInput = document.getElementById("fileInput");
+  var thumbsEl = document.getElementById("thumbs");
+  var statusMsg = document.getElementById("statusMsg");
+
+  function sendMessage(type, data) {
+    var payload = Object.assign({ isStreamlitMessage: true, type: type }, data || {});
+    window.parent.postMessage(payload, "*");
+  }
+
+  function updateHeight() {
+    var h = Math.max(58, document.body.scrollHeight + 4);
+    sendMessage("streamlit:setFrameHeight", { height: h });
+  }
+
+  function emitState() {
+    state.emitSeq += 1;
+    sendMessage("streamlit:setComponentValue", {
+      value: { seq: state.emitSeq, images: state.images },
+      dataType: "json"
+    });
+  }
+
+  function render() {
+    thumbsEl.innerHTML = "";
+    if (!state.images.length) {
+      thumbsEl.style.display = "none";
+      btnClear.style.display = "none";
+      statusMsg.style.display = "none";
+    } else {
+      thumbsEl.style.display = "flex";
+      btnClear.style.display = "inline-block";
+      statusMsg.style.display = "block";
+      statusMsg.textContent = "✅ " + state.images.length + " imagem(ns) pronta(s) para envio automático ao Google AI Studio.";
+      state.images.forEach(function (imgObj, idx) {
+        var card = document.createElement("div");
+        card.className = "cg-thumb";
+
+        var im = document.createElement("img");
+        im.src = imgObj.dataUrl;
+        im.alt = imgObj.name || "Imagem";
+
+        var meta = document.createElement("div");
+        meta.className = "cg-thumb-meta";
+        var nm = document.createElement("div");
+        nm.className = "cg-thumb-name";
+        nm.textContent = imgObj.name || ("Print " + (idx + 1));
+        var info = document.createElement("div");
+        info.textContent = (imgObj.width && imgObj.height) ? (imgObj.width + "×" + imgObj.height) : "Anexada";
+        meta.appendChild(nm);
+        meta.appendChild(info);
+
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "cg-thumb-del";
+        del.textContent = "✖";
+        del.title = "Remover imagem";
+        del.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          state.images.splice(idx, 1);
+          render();
+          emitState();
+        });
+
+        card.appendChild(im);
+        card.appendChild(meta);
+        card.appendChild(del);
+        thumbsEl.appendChild(card);
+      });
+    }
+    requestAnimationFrame(updateHeight);
+  }
+
+  function processarArquivoImagem(file, nomeFallback) {
+    return new Promise(function (resolve) {
+      if (!file || !String(file.type || "").startsWith("image/")) {
+        resolve(null);
+        return;
+      }
+      var reader = new FileReader();
+      reader.onload = function () {
+        var rawUrl = String(reader.result || "");
+        var img = new Image();
+        img.onload = function () {
+          var w = img.naturalWidth || img.width || 0;
+          var h = img.naturalHeight || img.height || 0;
+          var maxDim = 1600;
+          var precisaRedim = (w > maxDim || h > maxDim || file.size > 900000);
+          var outUrl = rawUrl;
+          var outMime = file.type || "image/png";
+          if (precisaRedim && w > 0 && h > 0) {
+            var escala = Math.min(1, maxDim / Math.max(w, h));
+            var nw = Math.max(1, Math.round(w * escala));
+            var nh = Math.max(1, Math.round(h * escala));
+            var canvas = document.createElement("canvas");
+            canvas.width = nw;
+            canvas.height = nh;
+            var ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, nw, nh);
+            outMime = file.size > 900000 ? "image/jpeg" : "image/png";
+            outUrl = outMime === "image/jpeg" ? canvas.toDataURL("image/jpeg", 0.88) : canvas.toDataURL("image/png");
+            w = nw;
+            h = nh;
+          }
+          resolve({
+            id: Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+            name: (file.name && file.name !== "image.png") ? file.name : nomeFallback,
+            mime: outMime,
+            width: w,
+            height: h,
+            dataUrl: outUrl
+          });
+        };
+        img.onerror = function () { resolve(null); };
+        img.src = rawUrl;
+      };
+      reader.onerror = function () { resolve(null); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function extrairArquivosImagem(dataTransfer) {
+    var arq = [];
+    if (!dataTransfer) return arq;
+    if (dataTransfer.items) {
+      for (var i = 0; i < dataTransfer.items.length; i++) {
+        var it = dataTransfer.items[i];
+        if (it && it.kind === "file" && String(it.type || "").startsWith("image/")) {
+          var f = it.getAsFile();
+          if (f) arq.push(f);
+        }
+      }
+    }
+    if (!arq.length && dataTransfer.files) {
+      for (var j = 0; j < dataTransfer.files.length; j++) {
+        var fj = dataTransfer.files[j];
+        if (fj && String(fj.type || "").startsWith("image/")) arq.push(fj);
+      }
+    }
+    return arq;
+  }
+
+  async function adicionarArquivos(files) {
+    if (!files || !files.length) return;
+    var adicionou = false;
+    for (var i = 0; i < files.length; i++) {
+      var item = await processarArquivoImagem(files[i], "print_" + (state.images.length + 1) + ".png");
+      if (item) {
+        if (state.images.length >= MAX_IMGS) state.images.shift();
+        state.images.push(item);
+        adicionou = true;
+      }
+    }
+    if (adicionou) {
+      render();
+      emitState();
+    }
+  }
+
+  function estaVisivelNoParent() {
+    try {
+      var fe = window.frameElement;
+      if (!fe) return true;
+      var r = fe.getBoundingClientRect();
+      return fe.offsetParent !== null && r.width > 0 && r.height > 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  document.addEventListener("paste", function (e) {
+    var imgs = extrairArquivosImagem(e.clipboardData);
+    if (imgs.length) {
+      e.preventDefault();
+      adicionarArquivos(imgs);
+    }
+  });
+
+  try {
+    var pDoc = window.parent.document;
+    var feRef = window.frameElement;
+    if (feRef && feRef.__cgParentPasteFn) {
+      pDoc.removeEventListener("paste", feRef.__cgParentPasteFn, true);
+    }
+    var parentPasteFn = function (e) {
+      if (!estaVisivelNoParent()) return;
+      var imgs = extrairArquivosImagem(e.clipboardData);
+      if (imgs.length) {
+        e.preventDefault();
+        adicionarArquivos(imgs);
+      }
+    };
+    if (feRef) feRef.__cgParentPasteFn = parentPasteFn;
+    pDoc.addEventListener("paste", parentPasteFn, true);
+    window.addEventListener("unload", function () {
+      try { pDoc.removeEventListener("paste", parentPasteFn, true); } catch (_) {}
+    });
+  } catch (e) {}
+
+  pasteBox.addEventListener("dragover", function (e) {
+    e.preventDefault();
+    pasteBox.classList.add("dragover");
+  });
+  pasteBox.addEventListener("dragleave", function () {
+    pasteBox.classList.remove("dragover");
+  });
+  pasteBox.addEventListener("drop", function (e) {
+    e.preventDefault();
+    pasteBox.classList.remove("dragover");
+    var imgs = extrairArquivosImagem(e.dataTransfer);
+    if (imgs.length) adicionarArquivos(imgs);
+  });
+
+  btnPick.addEventListener("click", function () { fileInput.click(); });
+  fileInput.addEventListener("change", function () {
+    if (fileInput.files && fileInput.files.length) {
+      adicionarArquivos(Array.from(fileInput.files));
+      fileInput.value = "";
+    }
+  });
+
+  btnClear.addEventListener("click", function () {
+    state.images = [];
+    render();
+    emitState();
+  });
+
+  window.addEventListener("message", function (event) {
+    if (!event.data || event.data.type !== "streamlit:render") return;
+    var args = event.data.args || {};
+    var rSeq = args.reset_seq || 0;
+    if (state.lastResetSeq !== null && rSeq !== state.lastResetSeq) {
+      state.images = [];
+      render();
+      emitState();
+    }
+    state.lastResetSeq = rSeq;
+    requestAnimationFrame(updateHeight);
+  });
+
+  sendMessage("streamlit:componentReady", { apiVersion: 1 });
+  updateHeight();
+})();
+</script>
+</body>
+</html>
