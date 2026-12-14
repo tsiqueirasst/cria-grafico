@@ -101,6 +101,23 @@ CSS_GLOBAL = """
         background: #E2E8F0;
         transform: translateY(-1px);
     }
+    /* Barras de rolagem da tabela sempre visíveis (embaixo e na direita) */
+    .dvn-scroller::-webkit-scrollbar {
+        width: 11px !important;
+        height: 11px !important;
+    }
+    .dvn-scroller::-webkit-scrollbar-track {
+        background: rgba(15, 23, 42, 0.85) !important;
+        border-radius: 6px;
+    }
+    .dvn-scroller::-webkit-scrollbar-thumb {
+        background: rgba(56, 189, 248, 0.45) !important;
+        border-radius: 6px;
+        border: 2px solid rgba(15, 23, 42, 0.85);
+    }
+    .dvn-scroller::-webkit-scrollbar-thumb:hover {
+        background: rgba(56, 189, 248, 0.75) !important;
+    }
     @media (max-width: 768px) {
         .block-container {
             padding-left: 0.75rem !important;
@@ -127,8 +144,11 @@ st.markdown(CSS_GLOBAL, unsafe_allow_html=True)
 
 
 # ==============================================================================
-# 2. SUPABASE CLIENT, PKCE STORE E AUTENTICAÇÃO (E-MAIL + GOOGLE SSO)
+# 2. SUPABASE CLIENT, PKCE STORE, PERSISTÊNCIA DE SESSÃO (COOKIES) E AUTH
 # ==============================================================================
+COOKIE_AUTH_NAME = "cg_sb_rt"
+
+
 class MemoriaAuthStorage:
     """Armazenamento em memória compatível com GoTrue/Supabase Auth."""
 
@@ -150,7 +170,6 @@ def obter_infra_supabase() -> Dict[str, Any]:
     """Mantém configuração e store PKCE em cache de recurso sem vazar sessões."""
     return {
         "pkce_store": {},  # sid -> (storage_dict, timestamp)
-        "config_cache": None,
     }
 
 
@@ -204,6 +223,84 @@ def criar_cliente_supabase_sessao(
         except Exception:
             pass
     return client
+
+
+def ler_cookie_auth() -> Optional[str]:
+    try:
+        val = st.context.cookies.get(COOKIE_AUTH_NAME)
+        if val and str(val).strip():
+            return str(val).strip()
+    except Exception:
+        pass
+    return None
+
+
+def sincronizar_cookie_browser_js() -> None:
+    """Grava ou limpa o cookie de sessão no navegador para persistir após F5."""
+    op = st.session_state.pop("_cookie_sync_op", None)
+    if not op:
+        return
+    acao, valor = op
+    val_json = json.dumps(str(valor or ""))
+    nome_json = json.dumps(COOKIE_AUTH_NAME)
+    if acao == "set" and valor:
+        js = f"""
+        <script>
+        (function() {{
+            var nome = {nome_json};
+            var val = encodeURIComponent({val_json});
+            var sec = (window.location.protocol === "https:") ? "; Secure" : "";
+            var c = nome + "=" + val + "; max-age=2592000; path=/; SameSite=Lax" + sec;
+            try {{ document.cookie = c; }} catch(e) {{}}
+            try {{ window.parent.document.cookie = c; }} catch(e) {{}}
+        }})();
+        </script>
+        """
+    else:
+        js = f"""
+        <script>
+        (function() {{
+            var nome = {nome_json};
+            var sec = (window.location.protocol === "https:") ? "; Secure" : "";
+            var c = nome + "=; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax" + sec;
+            try {{ document.cookie = c; }} catch(e) {{}}
+            try {{ window.parent.document.cookie = c; }} catch(e) {{}}
+        }})();
+        </script>
+        """
+    components.html(js, height=0)
+
+
+def restaurar_sessao_por_cookie() -> None:
+    if st.session_state.get("auth_user") or st.session_state.get("_just_logged_out"):
+        return
+    rt = ler_cookie_auth()
+    if not rt:
+        return
+    url, key, _ = ler_secrets_supabase()
+    if not url or not key or not SUPABASE_DISPONIVEL:
+        return
+
+    try:
+        client = criar_cliente_supabase_sessao(url, key)
+        resp = client.auth.refresh_session(rt)
+        sess = getattr(resp, "session", None)
+        usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
+        if sess and usr:
+            st.session_state["auth_user"] = {
+                "id": str(usr.id),
+                "email": str(usr.email or "Usuário"),
+                "access_token": sess.access_token,
+                "refresh_token": sess.refresh_token,
+                "modo_local": False,
+            }
+            st.session_state["_sb_session_client"] = client
+            st.session_state["projetos_carregados_flag"] = False
+            st.session_state["_cookie_sync_op"] = ("set", sess.refresh_token)
+        else:
+            st.session_state["_cookie_sync_op"] = ("clear", "")
+    except Exception:
+        st.session_state["_cookie_sync_op"] = ("clear", "")
 
 
 def limpar_pkce_expirado(pkce_store: Dict[str, Any]) -> None:
@@ -290,6 +387,8 @@ def processar_retorno_oauth() -> None:
             }
             st.session_state["_sb_session_client"] = client
             st.session_state["projetos_carregados_flag"] = False
+            st.session_state["_just_logged_out"] = False
+            st.session_state["_cookie_sync_op"] = ("set", sess.refresh_token)
             st.query_params.clear()
             st.rerun()
         else:
@@ -349,6 +448,8 @@ def fazer_logout() -> None:
         "oauth_google_url_cache",
     ]:
         st.session_state.pop(k, None)
+    st.session_state["_just_logged_out"] = True
+    st.session_state["_cookie_sync_op"] = ("clear", "")
     st.rerun()
 
 
@@ -810,6 +911,7 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
         "series": series_validas,
         "escala": sug.get("escala") or "Bruto",
         "agregacao": sug.get("agregacao") or "Nenhum (bruto)",
+        "ordenacao_grafico": "Ordem da tabela",
         "top_n": max(0, top_n),
         "mostrar_rotulos": False,
         "mostrar_media": False,
@@ -1039,7 +1141,7 @@ def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resum
     payload_bridge = {
         "sig": sig_hash,
         "load_seq": seq,
-        "modo_envio": modo_envio,  # "novo" ou "continuar"
+        "modo_envio": modo_envio,
         "tema": tema_resumo[:80],
         "paises_lote": max(1, int(qtd_estimada)),
         "total_paises": max(1, int(qtd_estimada)),
@@ -1096,6 +1198,94 @@ def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resum
     </html>
     """
     components.html(html_comp, height=52)
+
+
+def renderizar_barra_rolagem_topo_tabela() -> None:
+    """Adiciona uma barra de rolagem horizontal sincronizada no TOPO da tabela."""
+    html_scroll = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8" />
+      <style>
+        body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+        #top-scroll-wrap {
+          width: 100%;
+          height: 16px;
+          overflow-x: auto;
+          overflow-y: hidden;
+          background: rgba(15, 23, 42, 0.72);
+          border: 1px solid rgba(56, 189, 248, 0.25);
+          border-radius: 6px;
+        }
+        #top-scroll-wrap::-webkit-scrollbar { height: 10px; }
+        #top-scroll-wrap::-webkit-scrollbar-track { background: rgba(15, 23, 42, 0.85); border-radius: 6px; }
+        #top-scroll-wrap::-webkit-scrollbar-thumb {
+          background: rgba(56, 189, 248, 0.55);
+          border-radius: 6px;
+        }
+        #top-scroll-wrap::-webkit-scrollbar-thumb:hover { background: rgba(56, 189, 248, 0.85); }
+        #top-scroll-inner { height: 1px; }
+      </style>
+    </head>
+    <body>
+      <div id="top-scroll-wrap" title="Rolagem horizontal superior da tabela">
+        <div id="top-scroll-inner"></div>
+      </div>
+      <script>
+      (function() {
+        var wrap = document.getElementById("top-scroll-wrap");
+        var inner = document.getElementById("top-scroll-inner");
+        var targetScroller = null;
+        var syncingFromTop = false;
+        var syncingFromBottom = false;
+
+        function encontrarScrollerTabela() {
+          try {
+            var pDoc = window.parent.document;
+            var all = pDoc.querySelectorAll(".dvn-scroller");
+            if (all && all.length > 0) {
+              return all[all.length - 1];
+            }
+          } catch(e) {}
+          return null;
+        }
+
+        function atualizarLargura() {
+          if (!targetScroller || !targetScroller.isConnected) {
+            targetScroller = encontrarScrollerTabela();
+            if (targetScroller && !targetScroller.dataset.cgTopSynced) {
+              targetScroller.dataset.cgTopSynced = "1";
+              targetScroller.addEventListener("scroll", function() {
+                if (syncingFromTop) return;
+                syncingFromBottom = true;
+                wrap.scrollLeft = targetScroller.scrollLeft;
+                requestAnimationFrame(function() { syncingFromBottom = false; });
+              }, { passive: true });
+            }
+          }
+          if (targetScroller) {
+            var sw = targetScroller.scrollWidth || 0;
+            var cw = targetScroller.clientWidth || 1;
+            inner.style.width = Math.max(sw, cw) + "px";
+          }
+        }
+
+        wrap.addEventListener("scroll", function() {
+          if (syncingFromBottom || !targetScroller) return;
+          syncingFromTop = true;
+          targetScroller.scrollLeft = wrap.scrollLeft;
+          requestAnimationFrame(function() { syncingFromTop = false; });
+        }, { passive: true });
+
+        setInterval(atualizarLargura, 400);
+        setTimeout(atualizarLargura, 120);
+      })();
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_scroll, height=20)
 
 
 # ==============================================================================
@@ -1212,6 +1402,7 @@ def construir_figura_plotly(
     series = cfg.get("series") or []
     escala = cfg.get("escala") or "Bruto"
     agregacao = cfg.get("agregacao") or "Nenhum (bruto)"
+    ord_graf = cfg.get("ordenacao_grafico") or "Ordem da tabela"
     top_n = int(cfg.get("top_n") or 0)
     mostrar_rotulos = bool(cfg.get("mostrar_rotulos"))
     mostrar_media = bool(cfg.get("mostrar_media"))
@@ -1243,12 +1434,23 @@ def construir_figura_plotly(
         return fig_vazia, ["Nenhuma coluna Y válida selecionada."], False
 
     df_plot = _agregar_dataframe(df_plot, eixo_x, cols_y, agregacao)
+
+    if ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
+        col_sort = cols_y[0]
+        df_plot = df_plot.sort_values(
+            by=col_sort,
+            ascending=(ord_graf == "Crescente (Menor → Maior)"),
+            na_position="last",
+            kind="mergesort",
+        )
+
     if top_n > 0 and len(df_plot) > top_n:
         df_plot = df_plot.head(top_n)
 
     x_vals = df_plot[eixo_x].astype(str) if df_plot[eixo_x].dtype == object else df_plot[eixo_x]
     tipos_series = [s.get("tipo", "Barras Verticais") for s in series]
     tipo_principal = tipos_series[0]
+    tem_barra_horiz = any(t == "Barras Horizontais" for t in tipos_series)
 
     if tipo_principal in ("Pizza", "Rosca"):
         s0 = series[0]
@@ -1366,6 +1568,7 @@ def construir_figura_plotly(
                     marker_color=s0.get("cor", "#38BDF8"),
                     text=y_trans.round(2) if mostrar_rotulos else None,
                     textposition="auto" if mostrar_rotulos else None,
+                    hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
                 )
             ]
         )
@@ -1409,6 +1612,7 @@ def construir_figura_plotly(
                         marker_color=cor_s,
                         text=txt_lbl,
                         textposition="auto" if mostrar_rotulos else None,
+                        hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -1421,6 +1625,7 @@ def construir_figura_plotly(
                         marker_color=cor_s,
                         text=txt_lbl,
                         textposition="auto" if mostrar_rotulos else None,
+                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -1436,6 +1641,7 @@ def construir_figura_plotly(
                         text=txt_lbl,
                         textposition="top center" if mostrar_rotulos else None,
                         connectgaps=conectar_lacunas,
+                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -1455,6 +1661,7 @@ def construir_figura_plotly(
                         marker=dict(color=cor_s, size=tamanhos, opacity=0.82),
                         text=txt_lbl if not usar_webgl else None,
                         textposition="top center" if mostrar_rotulos else None,
+                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -1471,6 +1678,7 @@ def construir_figura_plotly(
                         text=txt_lbl if not usar_webgl else None,
                         textposition="top center" if mostrar_rotulos else None,
                         connectgaps=conectar_lacunas,
+                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -1486,6 +1694,9 @@ def construir_figura_plotly(
                         annotation_position="top left",
                     )
 
+        if tem_barra_horiz:
+            fig.update_yaxes(autorange="reversed")
+
         if len(ranges_esquerdo) >= 2 and escala == "Bruto" and not usa_eixo_duplo:
             if min(ranges_esquerdo) > 0 and (max(ranges_esquerdo) / min(ranges_esquerdo)) >= 12.0:
                 alerta_escala_diferente = True
@@ -1494,6 +1705,13 @@ def construir_figura_plotly(
             fig.update_yaxes(type="log", secondary_y=False)
         if range_slider:
             fig.update_xaxes(rangeslider_visible=True)
+
+    # Hover exato no item sob o mouse para barras horizontais, gráficos de 1 série ou especiais;
+    # x unified apenas quando há múltiplas séries verticais/linhas compartilhando o mesmo eixo X.
+    if tem_barra_horiz or len(series) <= 1 or tipo_principal in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap", "Funil", "Boxplot", "Histograma", "Dispersão", "Bolhas"):
+        hover_mode = "closest"
+    else:
+        hover_mode = "x unified"
 
     fig.update_layout(
         template="plotly_dark",
@@ -1504,7 +1722,7 @@ def construir_figura_plotly(
         margin=dict(l=16, r=16, t=56, b=24),
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         dragmode=False if modo_rolagem_celular else "zoom",
-        hovermode="x unified" if tipo_principal not in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap") else "closest",
+        hovermode=hover_mode,
         transition_duration=0,
     )
     return fig, avisos, alerta_escala_diferente
@@ -1538,11 +1756,40 @@ def renderizar_secao_tabela_e_kpis() -> None:
     cols_texto = [c["key"] for c in colunas if c["type"] in ("text", "date")]
     cols_num = [c["key"] for c in colunas if c["type"] in ("number", "currency", "percent")]
 
-    with st.expander("🔍 Filtros e Ordenação da Tabela", expanded=bool(cols_sug_keys)):
-        filtros_escolhidos: Dict[str, Any] = {}
-        cols_para_filtrar = list(dict.fromkeys(cols_sug_keys + [c for c in cols_texto[:2] if c not in cols_sug_keys]))
+    # Barra sempre visível de Busca + Ordenação (Crescente / Decrescente)
+    c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1.3])
+    busca_txt = c_busca.text_input("🔎 Busca rápida na tabela", placeholder="Digite para filtrar qualquer palavra...", key="flt_busca_geral")
 
-        if cols_para_filtrar:
+    ord_atual = st.session_state.get("ordenacao_atual") or {}
+    opcoes_ord = ["(Ordem original)"] + col_keys
+    idx_ord = opcoes_ord.index(ord_atual.get("coluna")) if ord_atual.get("coluna") in opcoes_ord else 0
+    col_ord_sel = c_ord_col.selectbox(
+        "↕️ Ordenar tabela por",
+        options=opcoes_ord,
+        index=idx_ord,
+        format_func=lambda k: "(Ordem original)" if k == "(Ordem original)" else col_map[k]["label"],
+        key="sel_ord_col",
+    )
+    dir_ord_sel = c_ord_dir.radio(
+        "Ordem",
+        options=["desc", "asc"],
+        index=0 if ord_atual.get("direcao", "desc") == "desc" else 1,
+        format_func=lambda d: "↓ Decrescente" if d == "desc" else "↑ Crescente",
+        horizontal=True,
+        key="sel_ord_dir",
+    )
+
+    if (col_ord_sel != "(Ordem original)" and col_ord_sel != ord_atual.get("coluna")) or (dir_ord_sel != ord_atual.get("direcao")):
+        nova_ord = {"coluna": "" if col_ord_sel == "(Ordem original)" else col_ord_sel, "direcao": dir_ord_sel}
+        st.session_state["ordenacao_atual"] = nova_ord
+        if nova_ord["coluna"]:
+            registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
+
+    # Filtros por categoria
+    filtros_escolhidos: Dict[str, Any] = {}
+    cols_para_filtrar = list(dict.fromkeys(cols_sug_keys + [c for c in cols_texto[:2] if c not in cols_sug_keys]))
+    if cols_para_filtrar:
+        with st.expander("🔍 Filtros por Categoria", expanded=bool(cols_sug_keys)):
             f_cols_ui = st.columns(min(3, len(cols_para_filtrar)))
             for idx, ck in enumerate(cols_para_filtrar):
                 opcoes = sorted({str(v) for v in df_orig[ck].dropna().tolist() if str(v).strip() != ""})
@@ -1555,34 +1802,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
                     )
                     if sel:
                         filtros_escolhidos[ck] = sel
-
-        c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1])
-        busca_txt = c_busca.text_input("🔎 Busca rápida na tabela", placeholder="Digite para filtrar qualquer palavra...", key="flt_busca_geral")
-
-        ord_atual = st.session_state.get("ordenacao_atual") or {}
-        opcoes_ord = ["(Ordem original)"] + col_keys
-        idx_ord = opcoes_ord.index(ord_atual.get("coluna")) if ord_atual.get("coluna") in opcoes_ord else 0
-        col_ord_sel = c_ord_col.selectbox(
-            "Ordenar por",
-            options=opcoes_ord,
-            index=idx_ord,
-            format_func=lambda k: "(Ordem original)" if k == "(Ordem original)" else col_map[k]["label"],
-            key="sel_ord_col",
-        )
-        dir_ord_sel = c_ord_dir.radio(
-            "Direção",
-            options=["desc", "asc"],
-            index=0 if ord_atual.get("direcao", "desc") == "desc" else 1,
-            format_func=lambda d: "↓ Maior→Menor" if d == "desc" else "↑ Menor→Maior",
-            horizontal=True,
-            key="sel_ord_dir",
-        )
-
-        if (col_ord_sel != "(Ordem original)" and col_ord_sel != ord_atual.get("coluna")) or (dir_ord_sel != ord_atual.get("direcao")):
-            nova_ord = {"coluna": "" if col_ord_sel == "(Ordem original)" else col_ord_sel, "direcao": dir_ord_sel}
-            st.session_state["ordenacao_atual"] = nova_ord
-            if nova_ord["coluna"]:
-                registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
 
     df_filtrado = df_orig.copy()
     for ck, sel in filtros_escolhidos.items():
@@ -1673,6 +1892,9 @@ def renderizar_secao_tabela_e_kpis() -> None:
             column_cfg[k] = st.column_config.NumberColumn(lbl, format=fmt, pinned=pinned)
         else:
             column_cfg[k] = st.column_config.TextColumn(lbl, pinned=pinned)
+
+    # Barra de rolagem horizontal superior sincronizada (além da inferior e vertical direita)
+    renderizar_barra_rolagem_topo_tabela()
 
     if st.session_state.get("modo_edicao_tabela"):
         st.caption("Edite células, adicione ou remova linhas abaixo e clique em **Salvar Edições da Tabela**.")
@@ -1806,7 +2028,7 @@ def renderizar_estudio_grafico() -> None:
             registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
 
         series_at = cfg.get("series") or []
-        col_ser_add, _ = st.columns([2, 3])
+        col_ser_add, col_ord_graf = st.columns([2, 2])
         with col_ser_add:
             b_add, b_rem = st.columns(2)
             if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
@@ -1829,6 +2051,10 @@ def renderizar_estudio_grafico() -> None:
                 cfg["series"] = series_at
                 registrar_changelog(f"Removeu série '{removida.get('coluna')}' do gráfico")
                 st.rerun()
+        with col_ord_graf:
+            op_ord_g = ["Ordem da tabela", "Decrescente (Maior → Menor)", "Crescente (Menor → Maior)"]
+            idx_og = op_ord_g.index(cfg.get("ordenacao_grafico")) if cfg.get("ordenacao_grafico") in op_ord_g else 0
+            cfg["ordenacao_grafico"] = st.selectbox("↕️ Ordenação do Gráfico", options=op_ord_g, index=idx_og, key="graf_ord_dir")
 
         tipos_disponiveis = [
             "Barras Verticais",
@@ -1924,6 +2150,8 @@ def renderizar_estudio_grafico() -> None:
 # 9. TELA DE AUTENTICAÇÃO
 # ==============================================================================
 def renderizar_tela_login() -> None:
+    sincronizar_cookie_browser_js()
+
     url, key, redirect_url = ler_secrets_supabase()
     supabase_configurado = bool(url and key and SUPABASE_DISPONIVEL)
 
@@ -1995,6 +2223,8 @@ def renderizar_tela_login() -> None:
                                 }
                                 st.session_state["_sb_session_client"] = client
                                 st.session_state["projetos_carregados_flag"] = False
+                                st.session_state["_just_logged_out"] = False
+                                st.session_state["_cookie_sync_op"] = ("set", resp.session.refresh_token)
                                 st.rerun()
                         except Exception as exc:
                             st.error(f"Não foi possível entrar: {exc}")
@@ -2032,6 +2262,8 @@ def renderizar_tela_login() -> None:
                                 }
                                 st.session_state["_sb_session_client"] = client
                                 st.session_state["projetos_carregados_flag"] = False
+                                st.session_state["_just_logged_out"] = False
+                                st.session_state["_cookie_sync_op"] = ("set", resp.session.refresh_token)
                                 st.success("Conta criada! Entrando...")
                                 st.rerun()
                             else:
@@ -2062,6 +2294,8 @@ def renderizar_tela_login() -> None:
 # 10. APLICAÇÃO PRINCIPAL (USUÁRIO LOGADO)
 # ==============================================================================
 def renderizar_app_principal() -> None:
+    sincronizar_cookie_browser_js()
+
     auth_user = st.session_state["auth_user"]
     eh_local = bool(auth_user.get("modo_local"))
 
@@ -2462,6 +2696,7 @@ def renderizar_app_principal() -> None:
 def main() -> None:
     inicializar_estado()
     processar_retorno_oauth()
+    restaurar_sessao_por_cookie()
 
     if not st.session_state.get("auth_user"):
         renderizar_tela_login()
