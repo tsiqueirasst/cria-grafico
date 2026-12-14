@@ -1937,24 +1937,51 @@ def gerar_bytes_excel(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+def formatar_numero_abreviado(num: float, casas: int = 2) -> Tuple[float, str]:
+    """Abrevia números grandes para mil, mi, bi e tri automaticamente."""
+    v_abs = abs(num)
+    if v_abs >= 1e12:
+        return round(num / 1e12, casas), "tri"
+    if v_abs >= 1e9:
+        return round(num / 1e9, casas), "bi"
+    if v_abs >= 1e6:
+        return round(num / 1e6, casas), "mi"
+    if v_abs >= 1e3:
+        return round(num / 1e3, casas), "mil"
+    return round(num, casas), ""
+
+
 def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return "—"
     tipo = (col_meta or {}).get("type", "number")
-    unidade = (col_meta or {}).get("unidade", "")
+    unidade = str((col_meta or {}).get("unidade") or "").strip()
     try:
         num = float(val)
     except Exception:
         return str(val)
-    if tipo == "currency":
-        pref = unidade if unidade else "R$"
-        return f"{pref} {num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     if tipo == "percent":
         return f"{num:,.2f}%".replace(",", "X").replace(".", ",").replace("X", ".")
-    suf = f" {unidade}" if unidade else ""
-    if abs(num) >= 1000:
+
+    tem_escala_previa = any(es in unidade.lower() for es in ("bi", "mi", "tri", "mil", "k", "m", "b"))
+    if tem_escala_previa:
+        if tipo == "currency":
+            moeda_sym, suf_u = extrair_moeda_e_sufixo(unidade)
+            suf_txt = f" {suf_u}".rstrip() if suf_u else ""
+            return f"{moeda_sym}{suf_txt} {num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        suf = f" {unidade}" if unidade else ""
         return f"{num:,.2f}{suf}".replace(",", "X").replace(".", ",").replace("X", ".")
-    return f"{num:.4g}{suf}"
+
+    num_abrev, suf_abrev = formatar_numero_abreviado(num, casas=2)
+    suf_final = f" {suf_abrev}".rstrip() if suf_abrev else ""
+
+    if tipo == "currency":
+        moeda_sym, _ = extrair_moeda_e_sufixo(unidade)
+        pref = moeda_sym if moeda_sym else "R$"
+        return f"{pref}{suf_final} {num_abrev:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+    resto_unid = f" {unidade}".rstrip() if unidade else ""
+    return f"{num_abrev:,.2f}{suf_final}{resto_unid}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 # ==============================================================================
@@ -2281,7 +2308,11 @@ def construir_figura_plotly(
                     cor_eixo_dir = cor_s
                     lbl_eixo_dir = lbl
 
-            txt_lbl = y_trans.round(2) if mostrar_rotulos else None
+            meta_s = col_map.get(col_y)
+            if mostrar_rotulos:
+                txt_lbl = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "")
+            else:
+                txt_lbl = None
 
             if tipo_s == "Barras Horizontais":
                 fig.add_trace(
@@ -2857,88 +2888,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
 
         st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
 
-    cols_moeda = [c for c in colunas if c.get("type") == "currency"]
-    if cols_moeda:
-        with st.expander(f"💱 Moedas das Colunas ({len(cols_moeda)} coluna(s) monetária(s) · Padrão: Real R$)", expanded=False):
-            op_moedas = [sym for sym, _, _ in MOEDAS_SUPORTE]
-            lbl_moedas = {sym: f"{sym} — {nome}" for sym, _, nome in MOEDAS_SUPORTE}
-            m_c1, m_c2, m_c3, m_c4 = st.columns([2, 1.8, 1, 1.3], vertical_alignment="bottom")
-            keys_moeda = [c["key"] for c in cols_moeda]
-            col_m_sel = m_c1.selectbox(
-                "Coluna com moeda",
-                options=keys_moeda,
-                format_func=lambda k: f"{col_map[k]['label']} [{col_map[k].get('unidade') or 'R$'}]",
-                key=f"moeda_col_sel_{bseq}",
-            )
-            moeda_at, suf_at = extrair_moeda_e_sufixo(col_map[col_m_sel].get("unidade", ""))
-            idx_m_dest = op_moedas.index("R$") if "R$" in op_moedas else 0
-            moeda_dest = m_c2.selectbox(
-                "Nova moeda",
-                options=op_moedas,
-                index=idx_m_dest,
-                format_func=lambda s: lbl_moedas.get(s, s),
-                key=f"moeda_dest_{col_m_sel}_{bseq}",
-            )
-            suf_dest = m_c3.text_input("Escala (ex: bi, mi)", value=suf_at, key=f"moeda_suf_{col_m_sel}_{bseq}")
-            conv_m = m_c4.checkbox(
-                "Converter valores",
-                value=(moeda_at != moeda_dest),
-                key=f"moeda_conv_{col_m_sel}_{bseq}",
-            )
-            taxa_m = 1.0
-            if conv_m and moeda_at != moeda_dest:
-                taxa_sug = obter_taxa_cambio_aprox(moeda_at, moeda_dest)
-                taxa_m = st.number_input(
-                    f"Cotação (1 {moeda_at} = ? {moeda_dest})",
-                    min_value=0.0001,
-                    max_value=1000000.0,
-                    value=float(taxa_sug),
-                    step=0.01,
-                    format="%.4f",
-                    key=f"moeda_taxa_{col_m_sel}_{moeda_dest}_{bseq}",
-                )
-            mb1, mb2 = st.columns(2)
-            if mb1.button("💱 Aplicar Troca de Moeda", type="primary", use_container_width=True, key=f"moeda_btn_ap_{bseq}"):
-                salvar_snapshot_undo(f"Antes de trocar moeda de '{col_map[col_m_sel]['label']}'")
-                if modo_ed_ativo and draft_at:
-                    est["colunas"] = [dict(c) for c in draft_at["colunas"]]
-                    est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
-                aplicar_troca_moeda_coluna(est, col_m_sel, moeda_dest, suf_dest, conv_m, taxa_m)
-                st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-                registrar_changelog(
-                    f"Alterou moeda de '{col_map[col_m_sel]['label']}' para '{montar_unidade_moeda(moeda_dest, suf_dest)}'"
-                    + (f" (convertido com taxa {taxa_m:.4f})" if conv_m and moeda_at != moeda_dest else "")
-                )
-                st.session_state["_ed_draft"] = None
-                st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
-                st.session_state["bridge_seq"] += 1
-                st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
-                _auto_sincronizar_projeto_nuvem_se_ativo()
-                st.toast("Moeda atualizada!", icon="💱")
-                st.rerun(scope="app")
-
-            tem_nao_real = any(extrair_moeda_e_sufixo(c.get("unidade", ""))[0] != "R$" for c in cols_moeda)
-            if tem_nao_real:
-                if mb2.button("🇧🇷 Converter Todas para Real (R$)", use_container_width=True, key=f"moeda_btn_all_brl_{bseq}"):
-                    salvar_snapshot_undo("Antes de converter todas as moedas para Real (R$)")
-                    if modo_ed_ativo and draft_at:
-                        est["colunas"] = [dict(c) for c in draft_at["colunas"]]
-                        est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
-                    for cm in cols_moeda:
-                        m_orig_i, suf_i = extrair_moeda_e_sufixo(cm.get("unidade", ""))
-                        if m_orig_i != "R$":
-                            tx_i = obter_taxa_cambio_aprox(m_orig_i, "R$")
-                            aplicar_troca_moeda_coluna(est, cm["key"], "R$", suf_i, True, tx_i)
-                    st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-                    registrar_changelog("Converteu todas as colunas monetárias para Real (R$)")
-                    st.session_state["_ed_draft"] = None
-                    st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
-                    st.session_state["bridge_seq"] += 1
-                    st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
-                    _auto_sincronizar_projeto_nuvem_se_ativo()
-                    st.toast("Todas as moedas convertidas para Real (R$)!", icon="🇧🇷")
-                    st.rerun(scope="app")
-
     col_t1, col_t2 = st.columns([3, 1], vertical_alignment="center")
     with col_t1:
         ph_titulo_tbl = st.empty()
@@ -3024,6 +2973,80 @@ def renderizar_secao_tabela_e_kpis() -> None:
         if nova_ord["coluna"]:
             registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
 
+    # Barra compacta e simplificada de Moedas (Imagem 3) integrada logo acima da tabela
+    cols_moeda = [c for c in colunas if c.get("type") == "currency"]
+    if cols_moeda:
+        op_moedas = [sym for sym, _, _ in MOEDAS_SUPORTE]
+        lbl_moedas = {sym: f"{sym} ({nome.split(' (')[0]})" for sym, _, nome in MOEDAS_SUPORTE}
+        keys_moeda = [c["key"] for c in cols_moeda]
+        tem_nao_real = any(extrair_moeda_e_sufixo(c.get("unidade", ""))[0] != "R$" for c in cols_moeda)
+
+        m_cols = st.columns([2.0, 1.4, 1.1, 1.0, 1.4] if tem_nao_real else [2.4, 1.6, 1.4, 1.3], vertical_alignment="bottom")
+        col_m_sel = m_cols[0].selectbox(
+            "💱 Moeda da coluna",
+            options=keys_moeda,
+            format_func=lambda k: f"{col_map[k]['label']} [{col_map[k].get('unidade') or 'R$'}]",
+            key=f"moeda_col_sel_compact_{bseq}",
+        )
+        moeda_at, suf_at = extrair_moeda_e_sufixo(col_map[col_m_sel].get("unidade", ""))
+        idx_m_dest = op_moedas.index("R$") if "R$" in op_moedas else 0
+        moeda_dest = m_cols[1].selectbox(
+            "Para moeda",
+            options=op_moedas,
+            index=idx_m_dest,
+            format_func=lambda s: lbl_moedas.get(s, s),
+            key=f"moeda_dest_compact_{col_m_sel}_{bseq}",
+        )
+        conv_m = m_cols[2].checkbox(
+            "Converter",
+            value=(moeda_at != moeda_dest),
+            key=f"moeda_conv_compact_{col_m_sel}_{bseq}",
+            help="Converte os valores numéricos pela taxa de câmbio aproximada.",
+        )
+        taxa_m = 1.0
+        if conv_m and moeda_at != moeda_dest:
+            taxa_m = float(obter_taxa_cambio_aprox(moeda_at, moeda_dest))
+
+        if m_cols[3].button("Aplicar", type="primary", use_container_width=True, key=f"moeda_btn_ap_compact_{bseq}"):
+            salvar_snapshot_undo(f"Antes de trocar moeda de '{col_map[col_m_sel]['label']}'")
+            if modo_ed_ativo and draft_at:
+                est["colunas"] = [dict(c) for c in draft_at["colunas"]]
+                est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
+            aplicar_troca_moeda_coluna(est, col_m_sel, moeda_dest, suf_at, conv_m, taxa_m)
+            st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+            registrar_changelog(
+                f"Alterou moeda de '{col_map[col_m_sel]['label']}' para '{montar_unidade_moeda(moeda_dest, suf_at)}'"
+                + (f" (convertido com taxa {taxa_m:.4f})" if conv_m and moeda_at != moeda_dest else "")
+            )
+            st.session_state["_ed_draft"] = None
+            st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+            st.session_state["bridge_seq"] += 1
+            st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+            _auto_sincronizar_projeto_nuvem_se_ativo()
+            st.toast(f"Moeda de '{col_map[col_m_sel]['label']}' atualizada!", icon="💱")
+            st.rerun(scope="app")
+
+        if tem_nao_real and len(m_cols) >= 5:
+            if m_cols[4].button("🇧🇷 Todas para R$", use_container_width=True, key=f"moeda_btn_all_brl_compact_{bseq}"):
+                salvar_snapshot_undo("Antes de converter todas as moedas para Real (R$)")
+                if modo_ed_ativo and draft_at:
+                    est["colunas"] = [dict(c) for c in draft_at["colunas"]]
+                    est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
+                for cm in cols_moeda:
+                    m_orig_i, suf_i = extrair_moeda_e_sufixo(cm.get("unidade", ""))
+                    if m_orig_i != "R$":
+                        tx_i = obter_taxa_cambio_aprox(m_orig_i, "R$")
+                        aplicar_troca_moeda_coluna(est, cm["key"], "R$", suf_i, True, tx_i)
+                st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+                registrar_changelog("Converteu todas as colunas monetárias para Real (R$)")
+                st.session_state["_ed_draft"] = None
+                st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                st.session_state["bridge_seq"] += 1
+                st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+                _auto_sincronizar_projeto_nuvem_se_ativo()
+                st.toast("Todas as moedas convertidas para Real (R$)!", icon="🇧🇷")
+                st.rerun(scope="app")
+
     df_filtrado = df_orig.copy()
     for idx_d, f_cfg in enumerate(filtros_dif_cfg):
         f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
@@ -3067,15 +3090,30 @@ def renderizar_secao_tabela_e_kpis() -> None:
         unid = c.get("unidade") or ""
         pinned = idx == 0
         if c["type"] == "currency":
-            pref = f"{unid} " if unid else "R$ "
-            column_cfg[k] = st.column_config.NumberColumn(lbl, format=f"{pref}%.2f", pinned=pinned)
+            column_cfg[k] = st.column_config.TextColumn(
+                lbl,
+                pinned=pinned,
+                help=f"Valores monetários abreviados ({unid or 'R$'})",
+            )
         elif c["type"] == "percent":
             column_cfg[k] = st.column_config.NumberColumn(lbl, format="%.2f%%", pinned=pinned)
         elif c["type"] == "number":
-            fmt = f"%.2f {unid}".strip() if unid else "%.2f"
-            column_cfg[k] = st.column_config.NumberColumn(lbl, format=fmt, pinned=pinned)
+            column_cfg[k] = st.column_config.TextColumn(
+                lbl,
+                pinned=pinned,
+                help=f"Valores numéricos ({unid})" if unid else "Valores numéricos",
+            )
         else:
             column_cfg[k] = st.column_config.TextColumn(lbl, pinned=pinned)
+
+    # Formata números grandes na exibição da tabela estática
+    df_exibicao_tabela = df_para_cache.copy()
+    for c in colunas:
+        k = c["key"]
+        if k in df_exibicao_tabela.columns and c["type"] in ("currency", "number"):
+            df_exibicao_tabela[k] = df_exibicao_tabela[k].apply(
+                lambda v, meta_c=c: formatar_valor_kpi(v, meta_c) if pd.notna(v) and v != "" else ""
+            )
 
     if modo_ed_ativo and draft_at is not None:
         colunas_ed = draft_at["colunas"]
@@ -3284,11 +3322,11 @@ def renderizar_secao_tabela_e_kpis() -> None:
     else:
         renderizar_barra_rolagem_topo_tabela()
         st.dataframe(
-            df_para_cache,
+            df_exibicao_tabela,
             column_config=column_cfg,
             use_container_width=True,
             hide_index=True,
-            height=min(520, max(220, 48 + len(df_para_cache) * 35)),
+            height=min(520, max(220, 48 + len(df_exibicao_tabela) * 35)),
         )
 
     with st.expander("⬇️ Exportar Dados (Tabela Filtrada & Backup Completo)"):
@@ -3593,7 +3631,17 @@ def renderizar_estudio_grafico() -> None:
                     cfg["escala"] = nova_esc
                     registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
 
-                # Bloco Eixo X (Seleção + Ordenação + Posição juntos)
+                # ==============================================================
+                # 📌 BLOCO EIXO X (Categorias / Tempo)
+                # ==============================================================
+                st.markdown(
+                    """
+                    <div style="background:rgba(15,23,42,0.65); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:10px 14px; margin-bottom:12px;">
+                        <span style="font-size:0.8rem; font-weight:700; color:#38BDF8; letter-spacing:0.04em;">📌 BLOCO EIXO X (Categorias / Tempo)</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
                 if eh_painel_lateral:
                     x_c1 = st.container()
                     x_c2, x_c3 = st.columns(2, vertical_alignment="bottom")
@@ -3601,7 +3649,7 @@ def renderizar_estudio_grafico() -> None:
                     x_c1, x_c2, x_c3 = st.columns([2.2, 1.7, 1.4], vertical_alignment="bottom")
 
                 idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
-                novo_x = x_c1.selectbox("Eixo X (Categorias / Tempo)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key=f"graf_eixo_x_{gseq}")
+                novo_x = x_c1.selectbox("Eixo X (Coluna)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key=f"graf_eixo_x_{gseq}")
                 if novo_x != cfg.get("eixo_x"):
                     cfg["eixo_x"] = novo_x
                     cfg["filtro_categorias"] = []
@@ -3630,7 +3678,20 @@ def renderizar_estudio_grafico() -> None:
                     key=f"graf_pos_x_{gseq}",
                 )
 
-                # Bloco Eixos Y / Séries (Botões + Posição Y + Ordem individual por série)
+                st.markdown("<div style='height:4px;'></div>", unsafe_allow_html=True)
+
+                # ==============================================================
+                # 📊 BLOCO EIXO Y (Séries / Métricas)
+                # ==============================================================
+                st.markdown(
+                    """
+                    <div style="background:rgba(15,23,42,0.65); border:1px solid rgba(74,222,128,0.35); border-radius:10px; padding:10px 14px; margin-bottom:12px;">
+                        <span style="font-size:0.8rem; font-weight:700; color:#4ADE80; letter-spacing:0.04em;">📊 BLOCO EIXO Y (Séries / Métricas)</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
                 series_at = cfg.get("series") or []
                 if eh_painel_lateral:
                     b_add, b_rem = st.columns(2)
@@ -3651,7 +3712,7 @@ def renderizar_estudio_grafico() -> None:
 
                 with y_pos_wrap:
                     cfg["pos_eixo_y"] = st.radio(
-                        "Posição do Eixo Y",
+                        "Posição do Eixo Y Principal",
                         options=["Esquerdo", "Direito"],
                         index=0 if cfg.get("pos_eixo_y", "Esquerdo") != "Direito" else 1,
                         horizontal=True,
