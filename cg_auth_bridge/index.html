@@ -8,6 +8,7 @@
 (function () {
   var STORAGE_RT = "cg_sb_rt_v1";
   var STORAGE_SID = "cg_sb_sid_v1";
+  var STORAGE_PROJ = "cg_last_proj_v1";
   var COOKIE_NAME = "cg_sb_rt";
   var ultimoSeqLido = null;
 
@@ -72,17 +73,25 @@
     } else if (op === "clear") {
       removerItem(STORAGE_RT);
       removerItem(STORAGE_SID);
+      removerItem(STORAGE_PROJ);
       clearCookie();
+    } else if (op === "set_proj") {
+      if (args.proj) gravarItem(STORAGE_PROJ, String(args.proj));
+      else removerItem(STORAGE_PROJ);
+    } else if (op === "clear_proj") {
+      removerItem(STORAGE_PROJ);
     } else if (op === "read") {
       if (ultimoSeqLido !== seq) {
         ultimoSeqLido = seq;
         var rt = lerItem(STORAGE_RT);
         var sid = lerItem(STORAGE_SID);
+        var proj = lerItem(STORAGE_PROJ);
         setComponentValue({
           seq: seq,
           found: Boolean(rt || sid),
           rt: rt,
-          sid: sid
+          sid: sid,
+          proj: proj
         });
       }
     }
