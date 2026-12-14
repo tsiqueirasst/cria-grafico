@@ -2129,7 +2129,7 @@ def construir_figura_plotly(
         )
         fig.update_yaxes(autorange="reversed")
     else:
-        usa_eixo_duplo = (escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series)
+        usa_eixo_duplo = (not tem_barra_horiz) and ((escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series))
         fig = make_subplots(specs=[[{"secondary_y": usa_eixo_duplo}]])
         usar_webgl = len(df_plot) > 1000
         ranges_esquerdo: List[float] = []
@@ -2185,18 +2185,20 @@ def construir_figura_plotly(
                     secondary_y=eixo_sec,
                 )
             elif tipo_s == "Área":
+                px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
+                ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
                 fig.add_trace(
                     go.Scatter(
-                        x=x_vals,
-                        y=y_trans,
+                        x=px_v,
+                        y=py_v,
                         name=lbl,
                         mode="lines+text" if mostrar_rotulos else "lines",
-                        fill="tozeroy",
+                        fill="tozerox" if tem_barra_horiz else "tozeroy",
                         line=dict(color=cor_s, width=2.4),
                         text=txt_lbl,
-                        textposition="top center" if mostrar_rotulos else None,
+                        textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
                         connectgaps=conectar_lacunas,
-                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
+                        hovertemplate=ht_v,
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -2207,33 +2209,37 @@ def construir_figura_plotly(
                     v_abs = pd.to_numeric(y_trans, errors="coerce").abs().fillna(1)
                     vmax_b = v_abs.max()
                     tamanhos = ((v_abs / vmax_b) * 32 + 8).tolist() if vmax_b > 0 else 14
+                px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
+                ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
                 fig.add_trace(
                     scatter_cls(
-                        x=x_vals,
-                        y=y_trans,
+                        x=px_v,
+                        y=py_v,
                         name=lbl,
                         mode="markers+text" if (mostrar_rotulos and not usar_webgl) else "markers",
                         marker=dict(color=cor_s, size=tamanhos, opacity=0.82),
                         text=txt_lbl if not usar_webgl else None,
-                        textposition="top center" if mostrar_rotulos else None,
-                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
+                        textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
+                        hovertemplate=ht_v,
                     ),
                     secondary_y=eixo_sec,
                 )
             else:
                 scatter_cls = go.Scattergl if usar_webgl else go.Scatter
+                px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
+                ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
                 fig.add_trace(
                     scatter_cls(
-                        x=x_vals,
-                        y=y_trans,
+                        x=px_v,
+                        y=py_v,
                         name=lbl,
                         mode="lines+markers+text" if (mostrar_rotulos and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
                         line=dict(color=cor_s, width=2.6),
                         marker=dict(size=6),
                         text=txt_lbl if not usar_webgl else None,
-                        textposition="top center" if mostrar_rotulos else None,
+                        textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
                         connectgaps=conectar_lacunas,
-                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
+                        hovertemplate=ht_v,
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -2241,13 +2247,22 @@ def construir_figura_plotly(
             if mostrar_media and idx == 0:
                 media_v = pd.to_numeric(y_trans, errors="coerce").mean()
                 if pd.notna(media_v):
-                    fig.add_hline(
-                        y=float(media_v),
-                        line_dash="dot",
-                        line_color="#FBBF24",
-                        annotation_text=f"Média: {media_v:.2f}",
-                        annotation_position="top left",
-                    )
+                    if tem_barra_horiz:
+                        fig.add_vline(
+                            x=float(media_v),
+                            line_dash="dot",
+                            line_color="#FBBF24",
+                            annotation_text=f"Média: {media_v:.2f}",
+                            annotation_position="top right",
+                        )
+                    else:
+                        fig.add_hline(
+                            y=float(media_v),
+                            line_dash="dot",
+                            line_color="#FBBF24",
+                            annotation_text=f"Média: {media_v:.2f}",
+                            annotation_position="top left",
+                        )
 
         if tem_barra_horiz:
             fig.update_yaxes(autorange="reversed")
@@ -2257,8 +2272,11 @@ def construir_figura_plotly(
                 alerta_escala_diferente = True
 
         if escala == "Escala Logarítmica":
-            fig.update_yaxes(type="log", secondary_y=False)
-        if range_slider:
+            if tem_barra_horiz:
+                fig.update_xaxes(type="log")
+            else:
+                fig.update_yaxes(type="log", secondary_y=False)
+        if range_slider and not tem_barra_horiz:
             fig.update_xaxes(rangeslider_visible=True)
 
     # Hover exato no item sob o mouse para barras horizontais, gráficos de 1 série ou especiais;
@@ -2268,8 +2286,10 @@ def construir_figura_plotly(
     else:
         hover_mode = "x unified"
 
-    if mostrar_todos_x and tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma", "Barras Horizontais"):
-        fig.update_xaxes(tickmode="linear", dtick=1, tickangle=-60)
+    pos_eixo_x = cfg.get("pos_eixo_x") or "Embaixo"
+    pos_eixo_y = cfg.get("pos_eixo_y") or "Esquerdo"
+    side_x = "top" if pos_eixo_x == "Em cima" else "bottom"
+    side_y = "right" if pos_eixo_y == "Direito" else "left"
 
     titulo_base = str(cfg.get("titulo_grafico") or estudio.get("titulo") or "").strip()
     sub_reg = (
@@ -2283,32 +2303,62 @@ def construir_figura_plotly(
         else f"<span style='font-size:12px;color:#94A3B8;font-weight:500;'>Exibindo {sub_reg}</span>"
     )
 
+    eh_cartesiano = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
+    exibir_todos_x_final = mostrar_todos_x or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
+    exibir_todos_y_horiz = mostrar_todos_x or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
+
     if tipo_principal in ("Pizza", "Rosca"):
         legend_cfg = dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5)
         pad_legenda = 20
-        margem_topo = 72
+        margem_topo = 80
         margem_baixo = 48
         altura_final = altura
     else:
         qtd_series_leg = max(1, len(fig.data))
         linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
-        pad_legenda = 24 + linhas_leg_est * 24
-        margem_topo = 62 + pad_legenda
-        exibir_todos_x_final = mostrar_todos_x or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
-        margem_baixo = 110 if exibir_todos_x_final else 36
+        pad_legenda = 26 + linhas_leg_est * 24
+        if side_x == "top":
+            legend_cfg = dict(orientation="h", yanchor="top", y=-0.10, xanchor="left", x=0)
+            margem_topo = 95 if (exibir_todos_x_final and not tem_barra_horiz) else 76
+            margem_baixo = 48 + linhas_leg_est * 22
+        else:
+            legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
+            margem_topo = 74 + pad_legenda
+            margem_baixo = 115 if (exibir_todos_x_final and not tem_barra_horiz) else 40
         altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
-        legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
 
-    eh_cartesiano_x = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma", "Barras Horizontais") and not tem_barra_horiz
-    if eh_cartesiano_x:
-        fig.update_xaxes(
-            categoryorder="array",
-            categoryarray=[str(v) for v in x_vals.tolist()],
-            automargin=True,
-        )
-        exibir_todos_x_final = mostrar_todos_x or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
-        if exibir_todos_x_final:
-            fig.update_xaxes(tickmode="linear", dtick=1, tickangle=-70, tickfont=dict(size=10))
+    if eh_cartesiano:
+        if tem_barra_horiz:
+            fig.update_yaxes(
+                categoryorder="array",
+                categoryarray=[str(v) for v in x_vals.tolist()],
+                autorange="reversed",
+                side=side_y,
+                automargin=True,
+            )
+            if exibir_todos_y_horiz:
+                fig.update_yaxes(tickmode="linear", dtick=1, tickfont=dict(size=10))
+            fig.update_xaxes(side=side_x, automargin=True)
+        else:
+            fig.update_xaxes(
+                categoryorder="array",
+                categoryarray=[str(v) for v in x_vals.tolist()],
+                side=side_x,
+                automargin=True,
+            )
+            if exibir_todos_x_final:
+                fig.update_xaxes(
+                    tickmode="linear",
+                    dtick=1,
+                    tickangle=(-70 if side_x == "bottom" else -55),
+                    tickfont=dict(size=10),
+                )
+            usa_sec_y = (tipo_principal not in ("Barras Horizontais",)) and ((escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series))
+            if usa_sec_y:
+                fig.update_yaxes(side=side_y, secondary_y=False, automargin=True)
+                fig.update_yaxes(side=("left" if side_y == "right" else "right"), secondary_y=True, automargin=True)
+            else:
+                fig.update_yaxes(side=side_y, automargin=True)
 
     layout_kwargs: Dict[str, Any] = dict(
         template="plotly_dark",
@@ -2319,11 +2369,16 @@ def construir_figura_plotly(
             font=dict(size=17),
             x=0.0,
             xanchor="left",
-            y=0.98,
+            y=0.97,
             yref="container",
             yanchor="top",
             automargin=True,
-            pad=dict(t=6, b=pad_legenda),
+            pad=dict(t=14, b=pad_legenda),
+        ),
+        hoverlabel=dict(
+            bgcolor="#0F172A",
+            bordercolor="#38BDF8",
+            font=dict(color="#F8FAFC", size=12),
         ),
         height=altura_final,
         margin=dict(l=16, r=16, t=margem_topo, b=margem_baixo),
@@ -3116,13 +3171,14 @@ def renderizar_grafico_largura_personalizada(fig: go.Figure, largura_px: int) ->
           background: rgba(15, 23, 42, 0.85);
           border: 1px solid rgba(56, 189, 248, 0.28);
           border-radius: 6px;
-          margin-bottom: 4px;
+          margin-bottom: 10px;
         }}
         #top-scroll-inner {{ height: 1px; width: {largura_px}px; }}
         #chart-scroll {{
           width: 100%;
           overflow-x: auto;
           overflow-y: hidden;
+          padding-top: 6px;
           cursor: grab;
         }}
         #chart-scroll.dragging {{ cursor: grabbing; }}
@@ -3240,7 +3296,7 @@ def renderizar_grafico_largura_personalizada(fig: go.Figure, largura_px: int) ->
     </body>
     </html>
     """
-    components.html(html_plot, height=alt_fig + 42)
+    components.html(html_plot, height=alt_fig + 60)
 
 
 @st.fragment
@@ -3504,7 +3560,15 @@ def renderizar_estudio_grafico() -> None:
                         key=f"graf_flt_cats_{gseq}",
                     )
                 cfg["top_n"] = f_g2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key=f"graf_top_n_{gseq}")
-                cfg["altura"] = f_g3.slider("Altura (px)", min_value=280, max_value=1400, value=int(cfg.get("altura") or 480), step=20, key=f"graf_altura_{gseq}")
+                cfg["altura"] = f_g3.slider(
+                    "Altura (px)",
+                    min_value=280,
+                    max_value=4500,
+                    value=int(cfg.get("altura") or 480),
+                    step=20,
+                    key=f"graf_altura_{gseq}",
+                    help="Em Barras Horizontais com muitos itens, aumente a altura (ex.: 2500–3600 px) para mostrar todos os rótulos com folga.",
+                )
                 cfg["largura"] = f_g4.slider(
                     "Largura (px) (0 = Auto 100%)",
                     min_value=0,
@@ -3515,13 +3579,29 @@ def renderizar_estudio_grafico() -> None:
                     help="0 usa 100% da largura da tela. Valores maiores habilitam rolagem horizontal no gráfico (ótimo para 190+ países).",
                 )
 
+                pe1, pe2 = st.columns(2, vertical_alignment="center")
+                cfg["pos_eixo_x"] = pe1.radio(
+                    "Posição do Eixo X",
+                    options=["Embaixo", "Em cima"],
+                    index=0 if cfg.get("pos_eixo_x", "Embaixo") != "Em cima" else 1,
+                    horizontal=True,
+                    key=f"graf_pos_x_{gseq}",
+                )
+                cfg["pos_eixo_y"] = pe2.radio(
+                    "Posição do Eixo Y",
+                    options=["Esquerdo", "Direito"],
+                    index=0 if cfg.get("pos_eixo_y", "Esquerdo") != "Direito" else 1,
+                    horizontal=True,
+                    key=f"graf_pos_y_{gseq}",
+                )
+
                 tgs = st.columns(3 if eh_painel_lateral else 6)
                 cfg["mostrar_rotulos"] = tgs[0].toggle("🏷️ Rótulos", value=bool(cfg.get("mostrar_rotulos")), key=f"graf_rot_{gseq}")
                 cfg["mostrar_media"] = tgs[1].toggle("📏 Média", value=bool(cfg.get("mostrar_media")), key=f"graf_med_{gseq}")
                 cfg["conectar_lacunas"] = tgs[2].toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key=f"graf_gaps_{gseq}")
                 cfg["range_slider"] = tgs[3 % len(tgs)].toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key=f"graf_rslider_{gseq}")
                 cfg["modo_rolagem_celular"] = tgs[4 % len(tgs)].toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key=f"graf_mobile_scroll_{gseq}")
-                cfg["mostrar_todos_x"] = tgs[5 % len(tgs)].toggle("📋 Todos nomes Eixo X", value=bool(cfg.get("mostrar_todos_x")), key=f"graf_todos_x_{gseq}")
+                cfg["mostrar_todos_x"] = tgs[5 % len(tgs)].toggle("📋 Mostrar todos os nomes", value=bool(cfg.get("mostrar_todos_x")), key=f"graf_todos_x_{gseq}")
 
         def _renderizar_area_grafico() -> None:
             fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
@@ -3533,6 +3613,9 @@ def renderizar_estudio_grafico() -> None:
                 pass
 
             st.caption(f"📊 **Registros no gráfico:** {qtd_pts} de {len(est.get('dados') or [])} registros totais da tabela")
+            tem_bh_ui = any(s.get("tipo") == "Barras Horizontais" for s in (cfg.get("series") or []))
+            if tem_bh_ui and qtd_pts > 40 and int(cfg.get("altura") or 480) < qtd_pts * 16:
+                st.caption(f"💡 Dica para **Barras Horizontais** ({qtd_pts} itens): aumente a **Altura (px)** para ~{min(4500, qtd_pts * 18)} px ou ative **📋 Mostrar todos os nomes** para listar cada país sem pular rótulos.")
 
             if alerta_escala:
                 st.warning("As séries selecionadas possuem magnitudes muito diferentes no mesmo eixo (>12x). Escolha um ajuste rápido:")
