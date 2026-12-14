@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+</head>
+<body style="margin:0;padding:0;overflow:hidden;background:transparent;">
+<script>
+(function () {
+  var STORAGE_RT = "cg_sb_rt_v1";
+  var STORAGE_SID = "cg_sb_sid_v1";
+  var COOKIE_NAME = "cg_sb_rt";
+  var ultimoSeqLido = null;
+
+  function sendMessage(type, data) {
+    var payload = Object.assign({ isStreamlitMessage: true, type: type }, data || {});
+    window.parent.postMessage(payload, "*");
+  }
+
+  function setFrameHeight(h) {
+    sendMessage("streamlit:setFrameHeight", { height: h });
+  }
+
+  function setComponentValue(val) {
+    sendMessage("streamlit:setComponentValue", { value: val, dataType: "json" });
+  }
+
+  function lerItem(chave) {
+    var v = "";
+    try { v = window.localStorage.getItem(chave) || ""; } catch (e) {}
+    if (!v) {
+      try { v = window.parent.localStorage.getItem(chave) || ""; } catch (e) {}
+    }
+    return v;
+  }
+
+  function gravarItem(chave, valor) {
+    try { window.localStorage.setItem(chave, valor); } catch (e) {}
+    try { window.parent.localStorage.setItem(chave, valor); } catch (e) {}
+  }
+
+  function removerItem(chave) {
+    try { window.localStorage.removeItem(chave); } catch (e) {}
+    try { window.parent.localStorage.removeItem(chave); } catch (e) {}
+  }
+
+  function setCookie(val) {
+    var sec = (window.location.protocol === "https:") ? "; Secure" : "";
+    var c = COOKIE_NAME + "=" + encodeURIComponent(val) + "; max-age=2592000; path=/; SameSite=Lax" + sec;
+    try { document.cookie = c; } catch (e) {}
+    try { window.parent.document.cookie = c; } catch (e) {}
+  }
+
+  function clearCookie() {
+    var sec = (window.location.protocol === "https:") ? "; Secure" : "";
+    var c = COOKIE_NAME + "=; max-age=0; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax" + sec;
+    try { document.cookie = c; } catch (e) {}
+    try { window.parent.document.cookie = c; } catch (e) {}
+  }
+
+  window.addEventListener("message", function (event) {
+    if (!event.data || event.data.type !== "streamlit:render") return;
+    var args = event.data.args || {};
+    var op = args.op || "noop";
+    var seq = args.seq || 0;
+
+    setFrameHeight(0);
+
+    if (op === "set") {
+      if (args.rt) gravarItem(STORAGE_RT, String(args.rt));
+      if (args.sid) gravarItem(STORAGE_SID, String(args.sid));
+      if (args.rt) setCookie(String(args.rt));
+    } else if (op === "clear") {
+      removerItem(STORAGE_RT);
+      removerItem(STORAGE_SID);
+      clearCookie();
+    } else if (op === "read") {
+      if (ultimoSeqLido !== seq) {
+        ultimoSeqLido = seq;
+        var rt = lerItem(STORAGE_RT);
+        var sid = lerItem(STORAGE_SID);
+        setComponentValue({
+          seq: seq,
+          found: Boolean(rt || sid),
+          rt: rt,
+          sid: sid
+        });
+      }
+    }
+  });
+
+  sendMessage("streamlit:componentReady", { apiVersion: 1 });
+  setFrameHeight(0);
+})();
+</script>
+</body>
+</html>
