@@ -745,11 +745,13 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
                 .execute()
             )
             if res.data:
+                st.session_state["_projeto_alterado_nao_salvo"] = False
                 carregar_lista_projetos_usuario(forcar=True)
                 return True, f"Projeto '{titulo_final}' atualizado na nuvem!"
         res = client.table("estudios_salvos").insert(payload).execute()
         if res.data:
             st.session_state["projeto_atual_id"] = res.data[0]["id"]
+            st.session_state["_projeto_alterado_nao_salvo"] = False
             carregar_lista_projetos_usuario(forcar=True)
             return True, f"Projeto '{titulo_final}' salvo na sua conta!"
         return False, "Resposta vazia do Supabase ao salvar."
@@ -790,6 +792,7 @@ def carregar_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
             incrementar_seq=True,
         )
         st.session_state["projeto_atual_id"] = reg["id"]
+        st.session_state["_projeto_alterado_nao_salvo"] = False
         return True, f"Projeto '{reg.get('titulo')}' carregado!"
     except Exception as exc:
         return False, f"Erro ao carregar: {exc}"
@@ -1170,6 +1173,8 @@ def inicializar_estado() -> None:
         "_ed_painel_col_key": "",
         "_last_table_action_seq": "",
         "_ed_draft": None,
+        "_projeto_alterado_nao_salvo": False,
+        "_confirmar_novo_projeto": False,
         "ultimo_pedido_ia": "",
         "ultimo_tema_ia": "",
     }
@@ -1178,11 +1183,36 @@ def inicializar_estado() -> None:
             st.session_state[k] = v
 
 
+def executar_novo_projeto_zero() -> None:
+    salvar_snapshot_undo("Antes de iniciar novo projeto do zero")
+    st.session_state["estudio_atual"] = None
+    st.session_state["config_grafico"] = {}
+    st.session_state["projeto_atual_id"] = None
+    st.session_state["changelog_usuario"] = []
+    st.session_state["filtros_ativos_resumo"] = {}
+    st.session_state["ordenacao_atual"] = {"coluna": "", "direcao": "desc"}
+    st.session_state["modo_edicao_tabela"] = False
+    st.session_state["_confirmar_descarte_edicao"] = False
+    st.session_state["_col_remover_confirmar"] = None
+    st.session_state["_ed_painel_col_aberto"] = False
+    st.session_state["_ed_draft"] = None
+    st.session_state["_projeto_alterado_nao_salvo"] = False
+    st.session_state["_confirmar_novo_projeto"] = False
+    st.session_state["mostrar_renomear_proj"] = False
+    st.session_state["ultimo_pedido_ia"] = ""
+    st.session_state["ultimo_tema_ia"] = ""
+    st.session_state.pop("_df_filtrado_cache", None)
+    st.session_state.pop("ta_estudio_json", None)
+    st.session_state.pop("inp_nome_salvar_nuvem", None)
+    st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+
+
 def registrar_changelog(acao: str) -> None:
     log = st.session_state.get("changelog_usuario", [])
     if not log or log[-1] != acao:
         log.append(acao)
     st.session_state["changelog_usuario"] = log[-30:]
+    st.session_state["_projeto_alterado_nao_salvo"] = True
 
 
 def salvar_snapshot_undo(descricao: str = "") -> None:
@@ -2813,11 +2843,46 @@ def renderizar_app_principal() -> None:
                 if desfazer_ultima_acao():
                     st.toast("Última alteração desfeita!", icon="↩️")
                     st.rerun()
+        if st.session_state.get("estudio_atual"):
+            if st.button("🆕 Novo Projeto", use_container_width=True, key="btn_novo_projeto_zero"):
+                draft_np = st.session_state.get("_ed_draft")
+                ed_tok_np = f"{st.session_state.get('bridge_seq', 1)}_{st.session_state.get('_ed_session_seq', 1)}"
+                edicao_direta_suja = bool(
+                    st.session_state.get("modo_edicao_tabela")
+                    and isinstance(draft_np, dict)
+                    and draft_np.get("token") == ed_tok_np
+                    and draft_np.get("dirty")
+                )
+                nao_salvo_nuvem = bool(
+                    not eh_local
+                    and (
+                        not st.session_state.get("projeto_atual_id")
+                        or st.session_state.get("_projeto_alterado_nao_salvo")
+                    )
+                )
+                if edicao_direta_suja or nao_salvo_nuvem or st.session_state.get("_projeto_alterado_nao_salvo"):
+                    st.session_state["_confirmar_novo_projeto"] = True
+                    st.rerun()
+                else:
+                    executar_novo_projeto_zero()
+                    st.toast("Novo projeto iniciado do zero!", icon="🆕")
+                    st.rerun()
+
+    if st.session_state.get("_confirmar_novo_projeto") and st.session_state.get("estudio_atual"):
+        st.warning("⚠️ Você iniciou alterações ou ainda não salvou este projeto. Deseja descartar as edições e iniciar um novo projeto?")
+        np1, np2 = st.columns(2)
+        if np1.button("🗑️ Sim, descartar edições", type="primary", use_container_width=True, key="btn_conf_novo_proj_zero"):
+            executar_novo_projeto_zero()
+            st.toast("Novo projeto iniciado do zero!", icon="🆕")
+            st.rerun()
+        if np2.button("✖️ Cancelar", use_container_width=True, key="btn_canc_novo_proj_zero"):
+            st.session_state["_confirmar_novo_projeto"] = False
+            st.rerun()
 
     if not eh_local:
         projetos = carregar_lista_projetos_usuario(forcar=False)
         with st.expander(f"💾 Meus Projetos Salvos na Nuvem ({len(projetos)})", expanded=False):
-            p_c1, p_c2, p_c3, p_c4 = st.columns([2.1, 1.1, 1.1, 1.0], vertical_alignment="bottom")
+            p_c1, p_c2, p_c3 = st.columns([2.2, 1.2, 1.2], vertical_alignment="bottom")
             est_at = st.session_state.get("estudio_atual")
             nome_save = p_c1.text_input(
                 "Nome para salvar",
@@ -2835,28 +2900,6 @@ def renderizar_app_principal() -> None:
                 st.toast(msg, icon="✅" if ok else "⚠️")
                 if ok:
                     st.rerun()
-            if p_c4.button("🆕 Novo Projeto", use_container_width=True, disabled=not bool(est_at), key="btn_novo_projeto_zero"):
-                salvar_snapshot_undo("Antes de iniciar novo projeto do zero")
-                st.session_state["estudio_atual"] = None
-                st.session_state["config_grafico"] = {}
-                st.session_state["projeto_atual_id"] = None
-                st.session_state["changelog_usuario"] = []
-                st.session_state["filtros_ativos_resumo"] = {}
-                st.session_state["ordenacao_atual"] = {"coluna": "", "direcao": "desc"}
-                st.session_state["modo_edicao_tabela"] = False
-                st.session_state["_confirmar_descarte_edicao"] = False
-                st.session_state["_col_remover_confirmar"] = None
-                st.session_state["_ed_painel_col_aberto"] = False
-                st.session_state["_ed_draft"] = None
-                st.session_state["mostrar_renomear_proj"] = False
-                st.session_state["ultimo_pedido_ia"] = ""
-                st.session_state["ultimo_tema_ia"] = ""
-                st.session_state.pop("_df_filtrado_cache", None)
-                st.session_state.pop("ta_estudio_json", None)
-                st.session_state.pop("inp_nome_salvar_nuvem", None)
-                st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
-                st.toast("Novo projeto iniciado do zero!", icon="🆕")
-                st.rerun()
 
             st.divider()
             if not projetos:
