@@ -4422,6 +4422,12 @@ def renderizar_app_principal() -> None:
                     st.error(f"Erro ao ler arquivo JSON: {exc}")
 
         st.markdown("---")
+        if st.session_state.pop("_limpar_ta_estudio_json", False):
+            st.session_state["ta_estudio_json"] = ""
+        flash_ai_ok = st.session_state.pop("_ai_load_flash", "")
+        if flash_ai_ok:
+            st.success(flash_ai_ok)
+
         json_colado = st.text_area(
             "Cole aqui o JSON do Estúdio de Gráficos",
             placeholder="Estúdio de Gráficos: o Tampermonkey cola o JSON aqui automaticamente (ou cole manualmente no celular)...",
@@ -4448,16 +4454,20 @@ def renderizar_app_principal() -> None:
                             limpar_changelog=False,
                             incrementar_seq=True,
                         )
-                        st.toast(f"Etapa {etapa_p} anexada (+{qtd_add} registros; total {len(est_merged['dados'])})!", icon="📦")
+                        msg_ok = f"Etapa {etapa_p} anexada (+{qtd_add} registros; total {len(est_merged['dados'])})!"
+                        st.toast(msg_ok, icon="📦")
                     else:
                         est_norm = normalizar_payload_estudio(obj_parsed)
                         aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
-                        st.toast(f"Dados carregados ({len(est_norm['dados'])} registros)!", icon="🎉")
+                        msg_ok = f"Dados carregados no Estúdio ({len(est_norm['dados'])} registros)!"
+                        st.toast(msg_ok, icon="🎉")
 
                     if isinstance(pag, dict) and pag.get("tem_mais"):
                         st.session_state["_paginacao_pendente"] = pag
                     else:
                         st.session_state["_paginacao_pendente"] = None
+                    st.session_state["_limpar_ta_estudio_json"] = True
+                    st.session_state["_ai_load_flash"] = f"✅ {msg_ok}"
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Erro ao estruturar dados: {exc}")
