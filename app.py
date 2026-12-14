@@ -1628,14 +1628,14 @@ CONTRATO_SCHEMA_PROMPT = """
 REGRAS DE FORMATO OBRIGATÓRIAS:
 1. Retorne EXCLUSIVAMENTE um bloco JSON válido dentro de ```json ... ``` (sem texto explicativo fora do JSON).
 2. Não use comentários // ou /* */, não use NaN/Infinity (use null), não deixe vírgulas sobrando no fim.
-3. REGRA DE ENTREGA EM ETAPAS (ANTI-CORTE PARA RESPOSTAS GRANDES):
-   - Avalie o tamanho total do JSON (nº de registros × nº de colunas).
-   - Se tudo couber com folga em uma única resposta (ex.: até ~25 registros com poucas colunas, ou até ~12 registros se houver 10+ colunas), retorne TUDO de uma vez com "paginacao": { "etapa_atual": 1, "total_etapas_estimado": 1, "tem_mais": false }.
-   - PROIBIDO RECUSAR OU ENVIAR AVISO DE LIMITAÇÃO: Mesmo que o pedido exija centenas/milhares de registros (ex.: todos os países do mundo × vários anos de série histórica), NUNCA devolva um JSON explicando que não é possível e NUNCA reduza para 1 país só:
-     * Divida obrigatoriamente em ETAPAS (lotes seguros de ~20 a 35 registros por etapa, ex.: 1 a 2 países completos por etapa, ou ~15 a 25 registros se houver 10+ colunas).
-     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true e "proximo_recorte" indicando os próximos países/períodos).
-     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de registros inéditos, usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false somente quando concluir todos os países/itens). Não repita "colunas", "sugestoes" nem registros já enviados.
-   - Dica de economia de caracteres: compacte cada objeto de "dados" em uma única linha e use null para dados indisponíveis.
+3. REGRA DE ENTREGA EM ETAPAS (OTIMIZADA PARA MENOS ETAPAS E ZERO CORTE):
+   - Use chaves ("key") bem curtas (ex.: "pais", "ano", "res_prim", "res_nom", "juros", "juros_real") e nomes completos em "label". Compacte cada item de "dados" em 1 linha sem espaços extras e use null para indisponíveis.
+   - Capacidade segura por resposta: ~35.000 a 50.000 caracteres (~12.000 a 18.000 tokens, bem abaixo do limite de 65.536 tokens).
+   - Se o pedido completo tiver até ~150 registros (com até ~8 colunas) ou ~90 registros (com 9+ colunas), retorne TUDO de uma vez na Etapa 1 com "paginacao": { "etapa_atual": 1, "total_etapas_estimado": 1, "tem_mais": false }.
+   - PROIBIDO RECUSAR OU ENVIAR AVISO DE LIMITAÇÃO: Mesmo que o pedido exija centenas/milhares de registros (ex.: todos os países do mundo × vários anos de série histórica), NUNCA devolva um JSON explicando limitação e NUNCA reduza para 1 país só:
+     * Divida em lotes GRANDES E SEGUROS de ~150 a 250 registros por etapa (ex.: 5 a 8 países completos por etapa em séries de ~30 anos, mantendo a resposta abaixo de ~50.000 caracteres para não cortar no meio).
+     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true, "total_etapas_estimado" realista com lotes de ~5–8 países, e "proximo_recorte" indicando o próximo bloco de países).
+     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de ~150 a 250 registros inéditos usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false somente quando concluir todos os países/itens). Não repita "colunas", "sugestoes" nem registros já enviados.
 4. REGRA DE MOEDA PADRÃO E ESCALA:
    - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão, salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
    - Sempre que possível, informe os valores numéricos completos na unidade base com `"unidade": "R$"` (ou `"US$"`, `"hab"`, etc.), para que o aplicativo abrevie automaticamente cada valor em `tri`, `bi`, `mi` ou `mil` conforme o tamanho do número.
