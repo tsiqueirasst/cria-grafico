@@ -6,6 +6,8 @@ import re
 import time
 import uuid
 from datetime import datetime
+import unicodedata
+import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -118,6 +120,11 @@ CSS_GLOBAL = """
     }
     .dvn-scroller::-webkit-scrollbar-thumb:hover {
         background: rgba(56, 189, 248, 0.75) !important;
+    }
+    /* Permite rolagem horizontal quando o usuário define largura personalizada maior no gráfico */
+    div[data-testid="stPlotlyChart"] {
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
     }
     /* Blocos (st.expander) no estilo azul com título centralizado */
     div[data-testid="stExpander"] {
@@ -722,6 +729,14 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
     titulo_final = (titulo_custom or est.get("titulo") or "Estúdio sem título").strip()
     est["titulo"] = titulo_final
 
+    cfg_salvar = dict(st.session_state.get("config_grafico") or {})
+    cfg_salvar["_estado_tabela"] = {
+        "ordenacao": dict(st.session_state.get("ordenacao_atual") or {"coluna": "", "direcao": "desc"}),
+        "filtros": dict(st.session_state.get("filtros_ativos_resumo") or {}),
+        "filtros_dif": dict(st.session_state.get("_filtros_dif_ativos") or {}),
+        "kpi_col": str(st.session_state.get("_kpi_col_saved") or ""),
+    }
+
     payload = {
         "user_id": auth_user["id"],
         "titulo": titulo_final,
@@ -731,7 +746,7 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
         "colunas": est.get("colunas") or [],
         "dados": est.get("dados") or [],
         "sugestoes": est.get("sugestoes") or {},
-        "config_grafico": st.session_state.get("config_grafico") or {},
+        "config_grafico": cfg_salvar,
     }
 
     proj_id = None if criar_novo else st.session_state.get("projeto_atual_id")
@@ -1013,12 +1028,15 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
                 tipo = str(c.get("type") or "text").lower()
                 if tipo not in ("text", "number", "currency", "percent", "date"):
                     tipo = "text"
+                unid_c = str(c.get("unidade") or "").strip()
+                if tipo == "currency" and not unid_c:
+                    unid_c = "R$"
                 colunas.append(
                     {
                         "key": k,
                         "label": str(c.get("label") or k),
                         "type": tipo,
-                        "unidade": str(c.get("unidade") or ""),
+                        "unidade": unid_c,
                         "direcao_ideal": str(c.get("direcao_ideal") or "neutro"),
                     }
                 )
@@ -1119,6 +1137,152 @@ def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Dict[str, Any])
     return normalizar_payload_estudio(combinado), adicionados
 
 
+MOEDAS_SUPORTE: List[Tuple[str, str, str]] = [
+    ("R$", "BRL", "Real Brasileiro (R$)"),
+    ("US$", "USD", "Dólar Americano (US$)"),
+    ("€", "EUR", "Euro (€)"),
+    ("£", "GBP", "Libra Esterlina (£)"),
+    ("¥", "JPY", "Iene Japonês (¥)"),
+    ("CN¥", "CNY", "Yuan Chinês (CN¥)"),
+    ("CHF", "CHF", "Franco Suíço (CHF)"),
+    ("CA$", "CAD", "Dólar Canadense (CA$)"),
+    ("AU$", "AUD", "Dólar Australiano (AU$)"),
+    ("ARS$", "ARS", "Peso Argentino (ARS$)"),
+]
+_MAPA_SYM_PARA_ISO = {sym: iso for sym, iso, _ in MOEDAS_SUPORTE}
+_MAPA_SYM_PARA_ISO.update({"$": "USD", "USD": "USD", "BRL": "BRL", "EUR": "EUR", "GBP": "GBP", "JPY": "JPY", "CNY": "CNY"})
+_TAXAS_USD_FALLBACK = {
+    "USD": 1.0,
+    "BRL": 5.50,
+    "EUR": 0.92,
+    "GBP": 0.79,
+    "JPY": 152.0,
+    "CNY": 7.25,
+    "CHF": 0.88,
+    "CAD": 1.40,
+    "AUD": 1.55,
+    "ARS": 1020.0,
+}
+
+
+def extrair_moeda_e_sufixo(unidade: str) -> Tuple[str, str]:
+    u = str(unidade or "").strip()
+    if not u:
+        return "R$", ""
+    for sym, iso, _ in sorted(MOEDAS_SUPORTE, key=lambda x: len(x[0]), reverse=True):
+        if u.upper().startswith(sym.upper()):
+            return sym, u[len(sym):].strip()
+        if u.upper().startswith(iso):
+            return sym, u[len(iso):].strip()
+    if u.startswith("$"):
+        return "US$", u[1:].strip()
+    return "R$", u
+
+
+def montar_unidade_moeda(moeda_sym: str, sufixo: str = "") -> str:
+    s = str(sufixo or "").strip()
+    return f"{moeda_sym} {s}".strip() if s else moeda_sym
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def obter_taxa_cambio_aprox(moeda_orig: str, moeda_dest: str) -> float:
+    iso_o = _MAPA_SYM_PARA_ISO.get(moeda_orig, "USD")
+    iso_d = _MAPA_SYM_PARA_ISO.get(moeda_dest, "BRL")
+    if iso_o == iso_d:
+        return 1.0
+    try:
+        req = urllib.request.Request(
+            f"https://open.er-api.com/v6/latest/{iso_o}",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=2.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            rate = (data.get("rates") or {}).get(iso_d)
+            if rate and float(rate) > 0:
+                return round(float(rate), 4)
+    except Exception:
+        pass
+    r_o = _TAXAS_USD_FALLBACK.get(iso_o, 1.0)
+    r_d = _TAXAS_USD_FALLBACK.get(iso_d, 1.0)
+    return round(r_d / r_o, 4) if r_o else 1.0
+
+
+def aplicar_troca_moeda_coluna(
+    est: Dict[str, Any],
+    col_key: str,
+    nova_moeda: str,
+    sufixo_escala: str = "",
+    converter_valores: bool = False,
+    taxa: float = 1.0,
+) -> bool:
+    alterado = False
+    for c in est.get("colunas") or []:
+        if c.get("key") == col_key:
+            moeda_ant, suf_ant = extrair_moeda_e_sufixo(c.get("unidade", ""))
+            suf_final = sufixo_escala if sufixo_escala is not None else suf_ant
+            nova_unid = montar_unidade_moeda(nova_moeda, suf_final)
+            c["type"] = "currency"
+            c["unidade"] = nova_unid
+            lbl = str(c.get("label") or "")
+            if moeda_ant and moeda_ant in lbl and moeda_ant != nova_moeda:
+                c["label"] = lbl.replace(moeda_ant, nova_moeda)
+            elif "$" in lbl and nova_moeda not in lbl and moeda_ant == "US$":
+                c["label"] = lbl.replace("US$", nova_moeda).replace("$", nova_moeda)
+            alterado = True
+            break
+
+    if alterado and converter_valores and taxa and float(taxa) != 1.0:
+        f_taxa = float(taxa)
+        for r in est.get("dados") or []:
+            v = r.get(col_key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                r[col_key] = round(float(v) * f_taxa, 2)
+    return alterado
+
+
+def _norm_txt_filtro(val: Any) -> str:
+    s = unicodedata.normalize("NFKD", str(val or "")).encode("ascii", "ignore").decode("ascii")
+    return s.strip().lower()
+
+
+def aplicar_filtro_diferenciado(df: pd.DataFrame, f_cfg: Dict[str, Any], opcao_nome: str) -> pd.DataFrame:
+    if not opcao_nome or opcao_nome == "Todos" or df.empty:
+        return df
+    col = f_cfg.get("coluna")
+    if not col or col not in df.columns:
+        return df
+    opc = next((o for o in (f_cfg.get("opcoes") or []) if isinstance(o, dict) and o.get("nome") == opcao_nome), None)
+    if not opc:
+        return df
+
+    if isinstance(opc.get("valores"), list) and opc["valores"]:
+        alvos = {_norm_txt_filtro(v) for v in opc["valores"] if str(v).strip()}
+        def _bate(cell_val: Any) -> bool:
+            n_full = _norm_txt_filtro(cell_val)
+            if not n_full:
+                return False
+            if n_full in alvos:
+                return True
+            base_paren = n_full.split(" (", 1)[0].strip()
+            return base_paren in alvos
+        return df[df[col].apply(_bate)]
+
+    if opc.get("contem"):
+        alvo_sub = _norm_txt_filtro(opc["contem"])
+        return df[df[col].apply(lambda v: alvo_sub in _norm_txt_filtro(v))]
+
+    if opc.get("min") is not None or opc.get("max") is not None:
+        ser_n = pd.to_numeric(df[col], errors="coerce")
+        mask = ser_n.notna()
+        if opc.get("min") is not None:
+            mask &= ser_n >= float(opc["min"])
+        if opc.get("max") is not None:
+            mask &= ser_n <= float(opc["max"])
+        return df[mask]
+
+    return df
+
+
 def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
     colunas = estudio.get("colunas") or []
     dados = estudio.get("dados") or []
@@ -1165,9 +1329,9 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
 
     top_n_sug = sug.get("top_n")
     try:
-        top_n = int(top_n_sug) if top_n_sug else (20 if len(dados) > 30 else 0)
+        top_n = max(0, int(top_n_sug)) if top_n_sug is not None else 0
     except Exception:
-        top_n = 20 if len(dados) > 30 else 0
+        top_n = 0
 
     return {
         "titulo_grafico": sug.get("titulo_grafico") or estudio.get("titulo") or "Visualização Analítica",
@@ -1176,13 +1340,17 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
         "escala": sug.get("escala") or "Bruto",
         "agregacao": sug.get("agregacao") or "Nenhum (bruto)",
         "ordenacao_grafico": "Ordem da tabela",
-        "top_n": max(0, top_n),
+        "top_n": top_n,
         "mostrar_rotulos": False,
         "mostrar_media": False,
         "conectar_lacunas": True,
         "range_slider": False,
         "modo_rolagem_celular": False,
+        "mostrar_todos_x": False,
         "altura": 480,
+        "largura": 0,
+        "modo_expandido": False,
+        "posicao_controles_exp": "Acima",
         "filtro_categorias": [],
     }
 
@@ -1214,10 +1382,25 @@ def inicializar_estado() -> None:
         "ultimo_pedido_ia": "",
         "ultimo_tema_ia": "",
         "_paginacao_pendente": None,
+        "_graf_wseq": 1,
+        "_kpi_col_saved": "",
+        "_filtros_dif_ativos": {},
     }
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
+
+
+def _limpar_widgets_estado_estudio(apenas_grafico: bool = False) -> None:
+    prefixos_graf = ("graf_", "ser_")
+    prefixos_todos = (
+        "graf_", "ser_", "flt_", "sel_ord_", "sel_kpi_col",
+        "inp_nome_salvar_nuvem", "ren_col_", "moeda_",
+    )
+    prefixos = prefixos_graf if apenas_grafico else prefixos_todos
+    for k in list(st.session_state.keys()):
+        if k.startswith(prefixos):
+            st.session_state.pop(k, None)
 
 
 def executar_novo_projeto_zero() -> None:
@@ -1227,6 +1410,8 @@ def executar_novo_projeto_zero() -> None:
     st.session_state["projeto_atual_id"] = None
     st.session_state["changelog_usuario"] = []
     st.session_state["filtros_ativos_resumo"] = {}
+    st.session_state["_filtros_dif_ativos"] = {}
+    st.session_state["_kpi_col_saved"] = ""
     st.session_state["ordenacao_atual"] = {"coluna": "", "direcao": "desc"}
     st.session_state["modo_edicao_tabela"] = False
     st.session_state["_confirmar_descarte_edicao"] = False
@@ -1241,8 +1426,9 @@ def executar_novo_projeto_zero() -> None:
     st.session_state["_paginacao_pendente"] = None
     st.session_state.pop("_df_filtrado_cache", None)
     st.session_state.pop("ta_estudio_json", None)
-    st.session_state.pop("inp_nome_salvar_nuvem", None)
+    _limpar_widgets_estado_estudio(apenas_grafico=False)
     st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+    st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
 
 
 def registrar_changelog(acao: str) -> None:
@@ -1277,7 +1463,9 @@ def desfazer_ultima_acao() -> bool:
     st.session_state["estudio_atual"] = snap["estudio"]
     st.session_state["config_grafico"] = snap["config_grafico"]
     st.session_state["changelog_usuario"] = snap["changelog"]
+    _limpar_widgets_estado_estudio(apenas_grafico=False)
     st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+    st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
     return True
 
 
@@ -1288,21 +1476,47 @@ def aplicar_estrutura_estudio(
     incrementar_seq: bool = True,
 ) -> None:
     st.session_state["estudio_atual"] = estudio_norm
-    if config_grafico_override:
-        st.session_state["config_grafico"] = config_grafico_override
+    cols_keys = [c["key"] for c in estudio_norm.get("colunas") or []]
+    estado_tbl = None
+
+    if config_grafico_override and isinstance(config_grafico_override, dict):
+        cfg_copia = dict(config_grafico_override)
+        estado_tbl = cfg_copia.pop("_estado_tabela", None)
+        padrao = gerar_config_grafico_padrao(estudio_norm)
+        for k_def, v_def in padrao.items():
+            cfg_copia.setdefault(k_def, v_def)
+        st.session_state["config_grafico"] = cfg_copia
     else:
         st.session_state["config_grafico"] = gerar_config_grafico_padrao(estudio_norm)
 
-    ord_sug = (estudio_norm.get("sugestoes") or {}).get("ordenacao_padrao") or {}
-    cols_keys = [c["key"] for c in estudio_norm.get("colunas") or []]
-    col_ord = ord_sug.get("coluna") if ord_sug.get("coluna") in cols_keys else ""
-    dir_ord = "asc" if str(ord_sug.get("direcao", "")).lower() == "asc" else "desc"
-    st.session_state["ordenacao_atual"] = {"coluna": col_ord, "direcao": dir_ord}
+    if isinstance(estado_tbl, dict):
+        ord_salva = estado_tbl.get("ordenacao") or {}
+        col_ord_s = ord_salva.get("coluna") if ord_salva.get("coluna") in cols_keys else ""
+        dir_ord_s = "asc" if str(ord_salva.get("direcao", "")).lower() == "asc" else "desc"
+        st.session_state["ordenacao_atual"] = {"coluna": col_ord_s, "direcao": dir_ord_s}
+
+        flt_salvo = estado_tbl.get("filtros") or {}
+        st.session_state["filtros_ativos_resumo"] = flt_salvo if isinstance(flt_salvo, dict) else {}
+        flt_dif_salvo = estado_tbl.get("filtros_dif") or {}
+        st.session_state["_filtros_dif_ativos"] = flt_dif_salvo if isinstance(flt_dif_salvo, dict) else {}
+        kpi_s = str(estado_tbl.get("kpi_col") or "")
+        st.session_state["_kpi_col_saved"] = kpi_s if kpi_s in cols_keys else ""
+    else:
+        ord_sug = (estudio_norm.get("sugestoes") or {}).get("ordenacao_padrao") or {}
+        col_ord = ord_sug.get("coluna") if ord_sug.get("coluna") in cols_keys else ""
+        dir_ord = "asc" if str(ord_sug.get("direcao", "")).lower() == "asc" else "desc"
+        st.session_state["ordenacao_atual"] = {"coluna": col_ord, "direcao": dir_ord}
+        st.session_state["filtros_ativos_resumo"] = {}
+        st.session_state["_filtros_dif_ativos"] = {}
+        st.session_state["_kpi_col_saved"] = ""
 
     if limpar_changelog:
         st.session_state["changelog_usuario"] = []
     if incrementar_seq:
+        _limpar_widgets_estado_estudio(apenas_grafico=False)
+        st.session_state.pop("_df_filtrado_cache", None)
         st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+        st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
 
 
 def limpar_referencias_quebradas() -> None:
@@ -1341,7 +1555,14 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
      * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo apenas o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true).
      * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de registros inéditos, usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false na última etapa). Não repita "colunas", "sugestoes" nem registros já enviados.
    - Dica de economia de caracteres: compacte cada objeto de "dados" em uma única linha e use null para dados indisponíveis.
-4. Siga exatamente este schema JSON:
+4. REGRA DE MOEDA PADRÃO:
+   - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão (ex.: "R$", "R$ bi", "R$ mi"), salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
+5. REGRA DE FILTROS DIFERENCIADOS (OPCIONAL — SÓ QUANDO FOR RELEVANTE):
+   - Quando agregar valor analítico real ao tema, sugira em "sugestoes.filtros_diferenciados" agrupamentos inteligentes (onde um mesmo item pode pertencer a vários grupos).
+   - Exemplo para análise de países: um filtro "🧩 Bloco / Continente" com opções como "G20", "BRICS", "Zona do Euro", "Emergentes", "Desenvolvidos", "América do Sul", "América do Norte", "América Central/Caribe", "América Latina", "Europa", "Ásia", "Oriente Médio", "África", "Oceania" (listando em "valores" os nomes da coluna de país).
+   - Exemplo para outros temas (empresas, times, cidades, ações, produtos): setor, faixa de porte/valor (usando "min"/"max"), conferência/liga ou categoria analítica (usando "valores" ou "contem"). Se não for relevante para o tema, use [].
+6. Em "grafico_padrao", deixe "top_n": 0 (0 = exibir TODOS os registros no gráfico por padrão).
+7. Siga exatamente este schema JSON:
 {
   "titulo": "Título analítico claro do tema",
   "resumo_contexto": "Resumo curto explicando o recorte e unidade dos dados",
@@ -1352,7 +1573,7 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
       "key": "identificador_snake_case",
       "label": "Nome Legível da Coluna",
       "type": "text | number | currency | percent | date",
-      "unidade": "Ex: R$, %, mi, hab, km² ou vazio",
+      "unidade": "Ex: R$, R$ bi, %, mi, hab, km² ou vazio",
       "direcao_ideal": "maior | menor | neutro"
     }
   ],
@@ -1364,6 +1585,15 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
     "filtros_sugeridos": [
       { "coluna": "key_da_coluna_categorica", "label": "Filtrar por ..." }
     ],
+    "filtros_diferenciados": [
+      {
+        "label": "🧩 Bloco / Continente",
+        "coluna": "key_da_coluna_alvo",
+        "opcoes": [
+          { "nome": "G20", "valores": ["Brasil", "Estados Unidos"] }
+        ]
+      }
+    ],
     "grafico_padrao": {
       "titulo_grafico": "Título do Gráfico Principal",
       "eixo_x": "key_coluna_x",
@@ -1371,7 +1601,7 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
         { "coluna": "key_coluna_y", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8" }
       ],
       "escala": "Bruto | Eixo Duplo | Normalizado (0-100%)",
-      "top_n": 15
+      "top_n": 0
     },
     "visoes_alternativas": [
       {
@@ -1726,7 +1956,9 @@ def construir_figura_plotly(
     conectar_lacunas = bool(cfg.get("conectar_lacunas", True))
     range_slider = bool(cfg.get("range_slider"))
     modo_rolagem_celular = bool(cfg.get("modo_rolagem_celular"))
+    mostrar_todos_x = bool(cfg.get("mostrar_todos_x"))
     altura = int(cfg.get("altura") or 480)
+    largura = int(cfg.get("largura") or 0)
     filtro_cats = cfg.get("filtro_categorias") or []
 
     if df_base.empty or not eixo_x or eixo_x not in df_base.columns or not series:
@@ -1751,6 +1983,7 @@ def construir_figura_plotly(
         return fig_vazia, ["Nenhuma coluna Y válida selecionada."], False
 
     df_plot = _agregar_dataframe(df_plot, eixo_x, cols_y, agregacao)
+    total_apos_agg = len(df_plot)
 
     if ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
         col_sort = cols_y[0]
@@ -1763,6 +1996,8 @@ def construir_figura_plotly(
 
     if top_n > 0 and len(df_plot) > top_n:
         df_plot = df_plot.head(top_n)
+
+    qtd_plotada = len(df_plot)
 
     x_vals = df_plot[eixo_x].astype(str) if df_plot[eixo_x].dtype == object else df_plot[eixo_x]
     tipos_series = [s.get("tipo", "Barras Verticais") for s in series]
@@ -2030,23 +2265,37 @@ def construir_figura_plotly(
     else:
         hover_mode = "x unified"
 
-    titulo_texto = str(cfg.get("titulo_grafico") or estudio.get("titulo") or "").strip()
+    if mostrar_todos_x and tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma", "Barras Horizontais"):
+        fig.update_xaxes(tickmode="linear", dtick=1, tickangle=-60)
+
+    titulo_base = str(cfg.get("titulo_grafico") or estudio.get("titulo") or "").strip()
+    sub_reg = (
+        f"{qtd_plotada} de {total_apos_agg} registros"
+        if qtd_plotada != total_apos_agg
+        else f"{qtd_plotada} registros"
+    )
+    titulo_texto = (
+        f"{titulo_base}<br><span style='font-size:12px;color:#94A3B8;font-weight:500;'>Exibindo {sub_reg}</span>"
+        if titulo_base
+        else f"<span style='font-size:12px;color:#94A3B8;font-weight:500;'>Exibindo {sub_reg}</span>"
+    )
+
     if tipo_principal in ("Pizza", "Rosca"):
         legend_cfg = dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5)
-        pad_legenda = 16
-        margem_topo = 56
+        pad_legenda = 20
+        margem_topo = 72
         margem_baixo = 48
         altura_final = altura
     else:
         qtd_series_leg = max(1, len(fig.data))
         linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
-        pad_legenda = 18 + linhas_leg_est * 24
-        margem_topo = 46 + pad_legenda
+        pad_legenda = 24 + linhas_leg_est * 24
+        margem_topo = 62 + pad_legenda
         margem_baixo = 28
         altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
         legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
 
-    fig.update_layout(
+    layout_kwargs: Dict[str, Any] = dict(
         template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(15, 23, 42, 0.35)",
@@ -2068,6 +2317,10 @@ def construir_figura_plotly(
         hovermode=hover_mode,
         transition_duration=0,
     )
+    if largura > 0:
+        layout_kwargs["width"] = largura
+
+    fig.update_layout(**layout_kwargs)
     return fig, avisos, alerta_escala_diferente
 
 
