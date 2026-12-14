@@ -54,28 +54,6 @@ CSS_GLOBAL = """
         margin-bottom: 14px;
         box-shadow: 0 6px 22px rgba(2, 6, 23, 0.48);
     }
-    .cg-kpi-card {
-        background: rgba(17, 24, 39, 0.88);
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        border-radius: 12px;
-        padding: 12px 14px;
-        text-align: left;
-    }
-    .cg-kpi-label {
-        font-size: 0.78rem;
-        color: #94A3B8;
-        margin-bottom: 4px;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-    }
-    .cg-kpi-val {
-        font-size: 1.35rem;
-        font-weight: 800;
-        color: #F8FAFC;
-        line-height: 1.2;
-        word-break: break-word;
-    }
     .cg-badge {
         display: inline-block;
         padding: 3px 10px;
@@ -183,9 +161,6 @@ CSS_GLOBAL = """
         }
         .cg-header-card {
             padding: 12px 14px;
-        }
-        .cg-kpi-val {
-            font-size: 1.1rem;
         }
         div[data-testid="stHorizontalBlock"] {
             gap: 0.55rem !important;
@@ -813,8 +788,6 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
     cfg_salvar["_estado_tabela"] = {
         "ordenacao": dict(st.session_state.get("ordenacao_atual") or {"coluna": "", "direcao": "desc"}),
         "filtros": dict(st.session_state.get("filtros_ativos_resumo") or {}),
-        "filtros_dif": dict(st.session_state.get("_filtros_dif_ativos") or {}),
-        "kpi_col": str(st.session_state.get("_kpi_col_saved") or ""),
     }
 
     payload = {
@@ -1260,6 +1233,34 @@ def extrair_moeda_e_sufixo(unidade: str) -> Tuple[str, str]:
     return "R$", u
 
 
+ESCALAS_UNIDADE: List[Tuple[str, str, float]] = [
+    ("(Manter escala)", "__KEEP__", 0.0),
+    ("Sem escala / Auto (1)", "", 1.0),
+    ("Mil (mil)", "mil", 1e3),
+    ("Milhão (mi)", "mi", 1e6),
+    ("Bilhão (bi)", "bi", 1e9),
+    ("Trilhão (tri)", "tri", 1e12),
+    ("Quadrilhão (quad)", "quad", 1e15),
+]
+
+
+def extrair_escala_numerica(sufixo: str) -> Tuple[str, float]:
+    s = str(sufixo or "").strip().lower()
+    if not s:
+        return "", 1.0
+    if re.search(r"\bquad(?:rilh[oõ]es|rilh[aã]o)?\b", s):
+        return "quad", 1e15
+    if re.search(r"\b(?:tri(?:lh[oõ]es|lh[aã]o)?|t)\b", s):
+        return "tri", 1e12
+    if re.search(r"\b(?:bi(?:lh[oõ]es|lh[aã]o)?|bn?|bil)\b", s):
+        return "bi", 1e9
+    if re.search(r"\b(?:mi(?:lh[oõ]es|lh[aã]o)?|mn?|milh)\b", s):
+        return "mi", 1e6
+    if re.search(r"\b(?:mil|k)\b", s):
+        return "mil", 1e3
+    return "", 1.0
+
+
 def montar_unidade_moeda(moeda_sym: str, sufixo: str = "") -> str:
     s = str(sufixo or "").strip()
     return f"{moeda_sym} {s}".strip() if s else moeda_sym
@@ -1291,33 +1292,50 @@ def obter_taxa_cambio_aprox(moeda_orig: str, moeda_dest: str) -> float:
 def aplicar_troca_moeda_coluna(
     est: Dict[str, Any],
     col_key: str,
-    nova_moeda: str,
-    sufixo_escala: str = "",
+    nova_moeda: Optional[str] = None,
+    sufixo_escala: Optional[str] = None,
     converter_valores: bool = False,
     taxa: float = 1.0,
+    fator_escala: float = 1.0,
 ) -> bool:
     alterado = False
     for c in est.get("colunas") or []:
         if c.get("key") == col_key:
-            moeda_ant, suf_ant = extrair_moeda_e_sufixo(c.get("unidade", ""))
-            suf_final = sufixo_escala if sufixo_escala is not None else suf_ant
-            nova_unid = montar_unidade_moeda(nova_moeda, suf_final)
-            c["type"] = "currency"
-            c["unidade"] = nova_unid
+            tipo_at = c.get("type", "number")
+            unid_ant = str(c.get("unidade") or "").strip()
             lbl = str(c.get("label") or "")
-            if moeda_ant and moeda_ant in lbl and moeda_ant != nova_moeda:
-                c["label"] = lbl.replace(moeda_ant, nova_moeda)
-            elif "$" in lbl and nova_moeda not in lbl and moeda_ant == "US$":
-                c["label"] = lbl.replace("US$", nova_moeda).replace("$", nova_moeda)
+
+            if tipo_at == "currency" or nova_moeda:
+                moeda_ant, suf_ant = extrair_moeda_e_sufixo(unid_ant)
+                moeda_fin = nova_moeda if nova_moeda else moeda_ant
+                suf_final = suf_ant if sufixo_escala is None else sufixo_escala
+                c["type"] = "currency"
+                c["unidade"] = montar_unidade_moeda(moeda_fin, suf_final)
+                if moeda_ant and moeda_ant in lbl and moeda_ant != moeda_fin:
+                    lbl = lbl.replace(moeda_ant, moeda_fin)
+                elif "$" in lbl and moeda_fin not in lbl and moeda_ant == "US$":
+                    lbl = lbl.replace("US$", moeda_fin).replace("$", moeda_fin)
+                esc_ant_cod, _ = extrair_escala_numerica(suf_ant)
+            else:
+                suf_final = unid_ant if sufixo_escala is None else sufixo_escala
+                c["unidade"] = suf_final
+                esc_ant_cod, _ = extrair_escala_numerica(unid_ant)
+
+            if sufixo_escala is not None and esc_ant_cod and esc_ant_cod != suf_final:
+                if suf_final:
+                    lbl = re.sub(rf"\b{re.escape(esc_ant_cod)}\b", suf_final, lbl, flags=re.IGNORECASE)
+                else:
+                    lbl = re.sub(rf"\s*\b{re.escape(esc_ant_cod)}\b", "", lbl, flags=re.IGNORECASE).strip()
+            c["label"] = lbl
             alterado = True
             break
 
-    if alterado and converter_valores and taxa and float(taxa) != 1.0:
-        f_taxa = float(taxa)
+    fator_total = (float(taxa) if taxa else 1.0) * (float(fator_escala) if fator_escala else 1.0)
+    if alterado and converter_valores and abs(fator_total - 1.0) > 1e-12:
         for r in est.get("dados") or []:
             v = r.get(col_key)
             if isinstance(v, (int, float)) and not isinstance(v, bool):
-                r[col_key] = round(float(v) * f_taxa, 2)
+                r[col_key] = round(float(v) * fator_total, 6)
     return alterado
 
 
@@ -1326,42 +1344,6 @@ def _norm_txt_filtro(val: Any) -> str:
     return s.strip().lower()
 
 
-def aplicar_filtro_diferenciado(df: pd.DataFrame, f_cfg: Dict[str, Any], opcao_nome: str) -> pd.DataFrame:
-    if not opcao_nome or opcao_nome == "Todos" or df.empty:
-        return df
-    col = f_cfg.get("coluna")
-    if not col or col not in df.columns:
-        return df
-    opc = next((o for o in (f_cfg.get("opcoes") or []) if isinstance(o, dict) and o.get("nome") == opcao_nome), None)
-    if not opc:
-        return df
-
-    if isinstance(opc.get("valores"), list) and opc["valores"]:
-        alvos = {_norm_txt_filtro(v) for v in opc["valores"] if str(v).strip()}
-        def _bate(cell_val: Any) -> bool:
-            n_full = _norm_txt_filtro(cell_val)
-            if not n_full:
-                return False
-            if n_full in alvos:
-                return True
-            base_paren = n_full.split(" (", 1)[0].strip()
-            return base_paren in alvos
-        return df[df[col].apply(_bate)]
-
-    if opc.get("contem"):
-        alvo_sub = _norm_txt_filtro(opc["contem"])
-        return df[df[col].apply(lambda v: alvo_sub in _norm_txt_filtro(v))]
-
-    if opc.get("min") is not None or opc.get("max") is not None:
-        ser_n = pd.to_numeric(df[col], errors="coerce")
-        mask = ser_n.notna()
-        if opc.get("min") is not None:
-            mask &= ser_n >= float(opc["min"])
-        if opc.get("max") is not None:
-            mask &= ser_n <= float(opc["max"])
-        return df[mask]
-
-    return df
 
 
 def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
@@ -1464,8 +1446,6 @@ def inicializar_estado() -> None:
         "ultimo_tema_ia": "",
         "_paginacao_pendente": None,
         "_graf_wseq": 1,
-        "_kpi_col_saved": "",
-        "_filtros_dif_ativos": {},
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1475,7 +1455,7 @@ def inicializar_estado() -> None:
 def _limpar_widgets_estado_estudio(apenas_grafico: bool = False) -> None:
     prefixos_graf = ("graf_", "ser_")
     prefixos_todos = (
-        "graf_", "ser_", "flt_", "sel_ord_", "sel_kpi_col",
+        "graf_", "ser_", "flt_", "sel_ord_",
         "inp_nome_salvar_nuvem", "ren_col_", "moeda_",
     )
     prefixos = prefixos_graf if apenas_grafico else prefixos_todos
@@ -1492,8 +1472,6 @@ def executar_novo_projeto_zero() -> None:
     st.session_state["_proj_auto_restored"] = True
     st.session_state["changelog_usuario"] = []
     st.session_state["filtros_ativos_resumo"] = {}
-    st.session_state["_filtros_dif_ativos"] = {}
-    st.session_state["_kpi_col_saved"] = ""
     st.session_state["ordenacao_atual"] = {"coluna": "", "direcao": "desc"}
     st.session_state["modo_edicao_tabela"] = False
     st.session_state["_confirmar_descarte_edicao"] = False
@@ -1579,18 +1557,12 @@ def aplicar_estrutura_estudio(
 
         flt_salvo = estado_tbl.get("filtros") or {}
         st.session_state["filtros_ativos_resumo"] = flt_salvo if isinstance(flt_salvo, dict) else {}
-        flt_dif_salvo = estado_tbl.get("filtros_dif") or {}
-        st.session_state["_filtros_dif_ativos"] = flt_dif_salvo if isinstance(flt_dif_salvo, dict) else {}
-        kpi_s = str(estado_tbl.get("kpi_col") or "")
-        st.session_state["_kpi_col_saved"] = kpi_s if kpi_s in cols_keys else ""
     else:
         ord_sug = (estudio_norm.get("sugestoes") or {}).get("ordenacao_padrao") or {}
         col_ord = ord_sug.get("coluna") if ord_sug.get("coluna") in cols_keys else ""
         dir_ord = "asc" if str(ord_sug.get("direcao", "")).lower() == "asc" else "desc"
         st.session_state["ordenacao_atual"] = {"coluna": col_ord, "direcao": dir_ord}
         st.session_state["filtros_ativos_resumo"] = {}
-        st.session_state["_filtros_dif_ativos"] = {}
-        st.session_state["_kpi_col_saved"] = ""
 
     if limpar_changelog:
         st.session_state["changelog_usuario"] = []
@@ -1639,12 +1611,8 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
    - Dica de economia de caracteres: compacte cada objeto de "dados" em uma única linha e use null para dados indisponíveis.
 4. REGRA DE MOEDA PADRÃO:
    - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão (ex.: "R$", "R$ bi", "R$ mi"), salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
-5. REGRA DE FILTROS DIFERENCIADOS (OPCIONAL — SÓ QUANDO FOR RELEVANTE):
-   - Quando agregar valor analítico real ao tema, sugira em "sugestoes.filtros_diferenciados" agrupamentos inteligentes (onde um mesmo item pode pertencer a vários grupos).
-   - Exemplo para análise de países: um filtro "🧩 Bloco / Continente" com opções como "G20", "BRICS", "Zona do Euro", "Emergentes", "Desenvolvidos", "América do Sul", "América do Norte", "América Central/Caribe", "América Latina", "Europa", "Ásia", "Oriente Médio", "África", "Oceania" (listando em "valores" os nomes da coluna de país).
-   - Exemplo para outros temas (empresas, times, cidades, ações, produtos): setor, faixa de porte/valor (usando "min"/"max"), conferência/liga ou categoria analítica (usando "valores" ou "contem"). Se não for relevante para o tema, use [].
-6. Em "grafico_padrao", deixe "top_n": 0 (0 = exibir TODOS os registros no gráfico por padrão).
-7. Siga exatamente este schema JSON:
+5. Em "grafico_padrao", deixe "top_n": 0 (0 = exibir TODOS os registros no gráfico por padrão).
+6. Siga exatamente este schema JSON:
 {
   "titulo": "Título analítico claro do tema",
   "resumo_contexto": "Resumo curto explicando o recorte e unidade dos dados",
@@ -1655,7 +1623,7 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
       "key": "identificador_snake_case",
       "label": "Nome Legível da Coluna",
       "type": "text | number | currency | percent | date",
-      "unidade": "Ex: R$, R$ bi, %, mi, hab, km² ou vazio",
+      "unidade": "Ex: R$, R$ bi, R$ tri, %, mi, hab, km² ou vazio",
       "direcao_ideal": "maior | menor | neutro"
     }
   ],
@@ -1664,18 +1632,6 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
   ],
   "sugestoes": {
     "ordenacao_padrao": { "coluna": "key_da_coluna", "direcao": "desc" },
-    "filtros_sugeridos": [
-      { "coluna": "key_da_coluna_categorica", "label": "Filtrar por ..." }
-    ],
-    "filtros_diferenciados": [
-      {
-        "label": "🧩 Bloco / Continente",
-        "coluna": "key_da_coluna_alvo",
-        "opcoes": [
-          { "nome": "G20", "valores": ["Brasil", "Estados Unidos"] }
-        ]
-      }
-    ],
     "grafico_padrao": {
       "titulo_grafico": "Título do Gráfico Principal",
       "eixo_x": "key_coluna_x",
@@ -1938,8 +1894,10 @@ def gerar_bytes_excel(df: pd.DataFrame) -> bytes:
 
 
 def formatar_numero_abreviado(num: float, casas: int = 2) -> Tuple[float, str]:
-    """Abrevia números grandes para mil, mi, bi e tri automaticamente."""
+    """Abrevia números grandes para mil, mi, bi, tri e quad automaticamente."""
     v_abs = abs(num)
+    if v_abs >= 1e15:
+        return round(num / 1e15, casas), "quad"
     if v_abs >= 1e12:
         return round(num / 1e12, casas), "tri"
     if v_abs >= 1e9:
@@ -1949,6 +1907,14 @@ def formatar_numero_abreviado(num: float, casas: int = 2) -> Tuple[float, str]:
     if v_abs >= 1e3:
         return round(num / 1e3, casas), "mil"
     return round(num, casas), ""
+
+
+def _fmt_num_ptbr(n: float) -> str:
+    if 0 < abs(n) < 0.01:
+        s = f"{n:,.4f}".rstrip("0").rstrip(".")
+    else:
+        s = f"{n:,.2f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
 def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
@@ -1961,27 +1927,28 @@ def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
     except Exception:
         return str(val)
     if tipo == "percent":
-        return f"{num:,.2f}%".replace(",", "X").replace(".", ",").replace("X", ".")
+        return f"{_fmt_num_ptbr(num)}%"
 
-    tem_escala_previa = any(es in unidade.lower() for es in ("bi", "mi", "tri", "mil", "k", "m", "b"))
-    if tem_escala_previa:
-        if tipo == "currency":
-            moeda_sym, suf_u = extrair_moeda_e_sufixo(unidade)
+    if tipo == "currency":
+        moeda_sym, suf_u = extrair_moeda_e_sufixo(unidade)
+        _, fator_u = extrair_escala_numerica(suf_u)
+        if fator_u > 1.0:
             suf_txt = f" {suf_u}".rstrip() if suf_u else ""
-            return f"{moeda_sym}{suf_txt} {num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+            return f"{moeda_sym}{suf_txt} {_fmt_num_ptbr(num)}"
+        num_abrev, suf_abrev = formatar_numero_abreviado(num, casas=2)
+        suf_final = f" {suf_abrev}".rstrip() if suf_abrev else ""
+        pref = moeda_sym if moeda_sym else "R$"
+        return f"{pref}{suf_final} {_fmt_num_ptbr(num_abrev)}"
+
+    _, fator_u = extrair_escala_numerica(unidade)
+    if fator_u > 1.0:
         suf = f" {unidade}" if unidade else ""
-        return f"{num:,.2f}{suf}".replace(",", "X").replace(".", ",").replace("X", ".")
+        return f"{_fmt_num_ptbr(num)}{suf}"
 
     num_abrev, suf_abrev = formatar_numero_abreviado(num, casas=2)
     suf_final = f" {suf_abrev}".rstrip() if suf_abrev else ""
-
-    if tipo == "currency":
-        moeda_sym, _ = extrair_moeda_e_sufixo(unidade)
-        pref = moeda_sym if moeda_sym else "R$"
-        return f"{pref}{suf_final} {num_abrev:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
-
     resto_unid = f" {unidade}".rstrip() if unidade else ""
-    return f"{num_abrev:,.2f}{suf_final}{resto_unid}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{_fmt_num_ptbr(num_abrev)}{suf_final}{resto_unid}"
 
 
 # ==============================================================================
@@ -2779,13 +2746,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
         df_orig = df_orig[col_keys]
     col_map = {c["key"]: c for c in colunas}
 
-    sugestoes_est = est.get("sugestoes") or {}
-    sug_filtros = sugestoes_est.get("filtros_sugeridos") or []
-    filtros_dif_cfg = [f for f in (sugestoes_est.get("filtros_diferenciados") or []) if isinstance(f, dict) and f.get("opcoes")]
-    cols_sug_keys = [f.get("coluna") for f in sug_filtros if isinstance(f, dict) and f.get("coluna") in col_keys]
-    cols_texto = [c["key"] for c in colunas if c.get("type") in ("text", "date")]
-    cols_num = [c["key"] for c in colunas if c.get("type") in ("number", "currency", "percent")]
-
     with st.expander("📚 Fontes e Data de Referência", expanded=False):
         st.write(f"**Data / Período de Referência:** {est.get('data_referencia') or 'Não informada'}")
         fontes = est.get("fontes") or []
@@ -2795,98 +2755,8 @@ def renderizar_secao_tabela_e_kpis() -> None:
         else:
             st.caption("Nenhuma fonte listada para este conjunto de dados.")
 
-    filtros_escolhidos: Dict[str, Any] = {}
-    filtros_dif_escolhidos: Dict[str, str] = {}
     flt_salvo = st.session_state.get("filtros_ativos_resumo") or {}
-    cats_salvas = flt_salvo.get("categorias") if isinstance(flt_salvo.get("categorias"), dict) else {}
-    dif_salvos = st.session_state.get("_filtros_dif_ativos") or {}
-
-    with st.expander("🔍 Filtros Inteligentes & Cards de Resumo (KPIs)", expanded=bool(filtros_dif_cfg)):
-        if filtros_dif_cfg:
-            fd_cols_ui = st.columns(min(3, len(filtros_dif_cfg)))
-            for idx_d, f_cfg in enumerate(filtros_dif_cfg):
-                lbl_d = str(f_cfg.get("label") or f"Filtro {idx_d + 1}")
-                f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
-                opcs_d = ["Todos"] + [str(o.get("nome")) for o in f_cfg["opcoes"] if isinstance(o, dict) and o.get("nome")]
-                val_def_d = dif_salvos.get(f_key_d, "Todos")
-                idx_def_d = opcs_d.index(val_def_d) if val_def_d in opcs_d else 0
-                sel_d = fd_cols_ui[idx_d % len(fd_cols_ui)].selectbox(
-                    lbl_d,
-                    options=opcs_d,
-                    index=idx_def_d,
-                    key=f"flt_dif_{idx_d}_{bseq}",
-                )
-                if sel_d and sel_d != "Todos":
-                    filtros_dif_escolhidos[f_key_d] = sel_d
-            st.session_state["_filtros_dif_ativos"] = dict(filtros_dif_escolhidos)
-
-        cols_para_filtrar = list(dict.fromkeys(cols_sug_keys + [c for c in cols_texto[:2] if c not in cols_sug_keys]))
-        if cols_para_filtrar:
-            f_cols_ui = st.columns(min(3, len(cols_para_filtrar)))
-            for idx, ck in enumerate(cols_para_filtrar):
-                opcoes = sorted({str(v) for v in df_orig[ck].dropna().tolist() if str(v).strip() != ""})
-                if 1 < len(opcoes) <= 100:
-                    lbl_f = col_map[ck]["label"]
-                    def_cats = [v for v in (cats_salvas.get(ck) or []) if v in opcoes]
-                    sel = f_cols_ui[idx % len(f_cols_ui)].multiselect(
-                        f"Filtrar: {lbl_f}",
-                        options=opcoes,
-                        default=def_cats,
-                        key=f"flt_cat_{ck}_{bseq}",
-                    )
-                    if sel:
-                        filtros_escolhidos[ck] = sel
-
-        df_kpi_base = df_orig.copy()
-        for idx_d, f_cfg in enumerate(filtros_dif_cfg):
-            f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
-            if f_key_d in filtros_dif_escolhidos:
-                df_kpi_base = aplicar_filtro_diferenciado(df_kpi_base, f_cfg, filtros_dif_escolhidos[f_key_d])
-        for ck, sel in filtros_escolhidos.items():
-            df_kpi_base = df_kpi_base[df_kpi_base[ck].astype(str).isin(sel)]
-
-        busca_key = f"flt_busca_geral_{bseq}"
-        busca_atual_ss = str(st.session_state.get(busca_key) if busca_key in st.session_state else (flt_salvo.get("busca_texto") or ""))
-        if busca_atual_ss.strip():
-            df_kpi_base = filtrar_dataframe_busca_rapida(df_kpi_base, busca_atual_ss)
-
-        kpi_col_sel = cols_num[0] if cols_num else None
-        if len(cols_num) > 1:
-            kpi_saved = st.session_state.get("_kpi_col_saved") or ""
-            idx_kpi = cols_num.index(kpi_saved) if kpi_saved in cols_num else 0
-            kpi_col_sel = st.selectbox(
-                "📌 Indicador para os Cards de Resumo (KPIs)",
-                options=cols_num,
-                index=idx_kpi,
-                format_func=lambda k: col_map[k]["label"],
-                key=f"sel_kpi_col_{bseq}",
-            )
-            st.session_state["_kpi_col_saved"] = kpi_col_sel
-
-        k1, k2, k3, k4 = st.columns(4)
-        with k1:
-            st.markdown(
-                f'<div class="cg-kpi-card"><div class="cg-kpi-label">Registros</div>'
-                f'<div class="cg-kpi-val">{len(df_kpi_base)} <span style="font-size:0.8rem;color:#94A3B8">/ {len(df_orig)}</span></div></div>',
-                unsafe_allow_html=True,
-            )
-        if kpi_col_sel:
-            serie_kpi = pd.to_numeric(df_kpi_base[kpi_col_sel], errors="coerce").dropna()
-            meta_k = col_map.get(kpi_col_sel)
-            v_max = formatar_valor_kpi(serie_kpi.max(), meta_k) if not serie_kpi.empty else "—"
-            v_min = formatar_valor_kpi(serie_kpi.min(), meta_k) if not serie_kpi.empty else "—"
-            v_med = formatar_valor_kpi(serie_kpi.mean(), meta_k) if not serie_kpi.empty else "—"
-        else:
-            v_max = v_min = v_med = "—"
-
-        with k2:
-            st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Máximo</div><div class="cg-kpi-val" style="color:#4ADE80">{v_max}</div></div>', unsafe_allow_html=True)
-        with k3:
-            st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Mínimo</div><div class="cg-kpi-val" style="color:#FB7185">{v_min}</div></div>', unsafe_allow_html=True)
-        with k4:
-            st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Média</div><div class="cg-kpi-val" style="color:#38BDF8">{v_med}</div></div>', unsafe_allow_html=True)
-
-        st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
+    busca_key = f"flt_busca_geral_{bseq}"
 
     col_t1, col_t2 = st.columns([3, 1], vertical_alignment="center")
     with col_t1:
@@ -2973,89 +2843,144 @@ def renderizar_secao_tabela_e_kpis() -> None:
         if nova_ord["coluna"]:
             registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
 
-    # Barra compacta e simplificada de Moedas (Imagem 3) integrada logo acima da tabela
+    # Barra compacta de Moeda e Escala (mil, mi, bi, tri, quad) integrada logo acima da tabela
     cols_moeda = [c for c in colunas if c.get("type") == "currency"]
-    if cols_moeda:
-        op_moedas = [sym for sym, _, _ in MOEDAS_SUPORTE]
-        lbl_moedas = {sym: f"{sym} ({nome.split(' (')[0]})" for sym, _, nome in MOEDAS_SUPORTE}
-        keys_moeda = [c["key"] for c in cols_moeda]
-        tem_nao_real = any(extrair_moeda_e_sufixo(c.get("unidade", ""))[0] != "R$" for c in cols_moeda)
+    cols_escala_alvo = cols_moeda + [c for c in colunas if c.get("type") == "number"]
+    if cols_escala_alvo:
+        op_moedas = ["(Manter moeda)"] + [sym for sym, _, _ in MOEDAS_SUPORTE]
+        lbl_moedas = {"(Manter moeda)": "(Manter moeda)"}
+        lbl_moedas.update({sym: f"{sym} ({nome.split(' (')[0]})" for sym, _, nome in MOEDAS_SUPORTE})
 
-        m_cols = st.columns([2.0, 1.4, 1.1, 1.0, 1.4] if tem_nao_real else [2.4, 1.6, 1.4, 1.3], vertical_alignment="bottom")
+        op_escalas = [cod for _, cod, _ in ESCALAS_UNIDADE]
+        lbl_escalas = {cod: lbl_e for lbl_e, cod, _ in ESCALAS_UNIDADE}
+        fator_escalas = {cod: fat_e for _, cod, fat_e in ESCALAS_UNIDADE}
+
+        keys_esc_alvo = [c["key"] for c in cols_escala_alvo]
+        tem_moedas = len(cols_moeda) > 0
+
+        m_cols = st.columns([2.0, 1.4, 1.45, 0.95, 1.0, 1.45] if tem_moedas else [2.4, 1.8, 1.1, 1.3], vertical_alignment="bottom")
         col_m_sel = m_cols[0].selectbox(
-            "💱 Moeda da coluna",
-            options=keys_moeda,
-            format_func=lambda k: f"{col_map[k]['label']} [{col_map[k].get('unidade') or 'R$'}]",
+            "💱 Moeda / Escala da coluna",
+            options=keys_esc_alvo,
+            format_func=lambda k: f"{col_map[k]['label']} [{col_map[k].get('unidade') or ('R$' if col_map[k]['type'] == 'currency' else 'unid.')}]",
             key=f"moeda_col_sel_compact_{bseq}",
         )
-        moeda_at, suf_at = extrair_moeda_e_sufixo(col_map[col_m_sel].get("unidade", ""))
-        idx_m_dest = op_moedas.index("R$") if "R$" in op_moedas else 0
-        moeda_dest = m_cols[1].selectbox(
-            "Para moeda",
-            options=op_moedas,
-            index=idx_m_dest,
-            format_func=lambda s: lbl_moedas.get(s, s),
-            key=f"moeda_dest_compact_{col_m_sel}_{bseq}",
-        )
-        conv_m = m_cols[2].checkbox(
-            "Converter",
-            value=(moeda_at != moeda_dest),
-            key=f"moeda_conv_compact_{col_m_sel}_{bseq}",
-            help="Converte os valores numéricos pela taxa de câmbio aproximada.",
-        )
-        taxa_m = 1.0
-        if conv_m and moeda_at != moeda_dest:
-            taxa_m = float(obter_taxa_cambio_aprox(moeda_at, moeda_dest))
+        eh_col_moeda = col_map[col_m_sel].get("type") == "currency"
+        if eh_col_moeda:
+            moeda_at, suf_at = extrair_moeda_e_sufixo(col_map[col_m_sel].get("unidade", ""))
+        else:
+            moeda_at, suf_at = "", str(col_map[col_m_sel].get("unidade") or "")
+        _, fator_at = extrair_escala_numerica(suf_at)
 
-        if m_cols[3].button("Aplicar", type="primary", use_container_width=True, key=f"moeda_btn_ap_compact_{bseq}"):
-            salvar_snapshot_undo(f"Antes de trocar moeda de '{col_map[col_m_sel]['label']}'")
-            if modo_ed_ativo and draft_at:
-                est["colunas"] = [dict(c) for c in draft_at["colunas"]]
-                est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
-            aplicar_troca_moeda_coluna(est, col_m_sel, moeda_dest, suf_at, conv_m, taxa_m)
-            st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-            registrar_changelog(
-                f"Alterou moeda de '{col_map[col_m_sel]['label']}' para '{montar_unidade_moeda(moeda_dest, suf_at)}'"
-                + (f" (convertido com taxa {taxa_m:.4f})" if conv_m and moeda_at != moeda_dest else "")
+        if tem_moedas:
+            moeda_dest = m_cols[1].selectbox(
+                "Para moeda",
+                options=op_moedas,
+                index=0,
+                format_func=lambda s: lbl_moedas.get(s, s),
+                key=f"moeda_dest_compact_{col_m_sel}_{bseq}",
             )
-            st.session_state["_ed_draft"] = None
-            st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
-            st.session_state["bridge_seq"] += 1
-            st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
-            _auto_sincronizar_projeto_nuvem_se_ativo()
-            st.toast(f"Moeda de '{col_map[col_m_sel]['label']}' atualizada!", icon="💱")
-            st.rerun(scope="app")
+            escala_dest = m_cols[2].selectbox(
+                "Escala",
+                options=op_escalas,
+                index=0,
+                format_func=lambda c: lbl_escalas.get(c, c),
+                key=f"moeda_esc_compact_{col_m_sel}_{bseq}",
+            )
+            conv_m = m_cols[3].checkbox(
+                "Converter",
+                value=True,
+                key=f"moeda_conv_compact_{col_m_sel}_{bseq}",
+                help="Converte os valores numéricos pelo câmbio e/ou fator de escala (ex.: bi → tri divide por 1.000).",
+            )
+            btn_ap_col = m_cols[4]
+            btn_ap_todas = m_cols[5]
+        else:
+            moeda_dest = "(Manter moeda)"
+            escala_dest = m_cols[1].selectbox(
+                "Escala",
+                options=op_escalas,
+                index=0,
+                format_func=lambda c: lbl_escalas.get(c, c),
+                key=f"moeda_esc_compact_{col_m_sel}_{bseq}",
+            )
+            conv_m = m_cols[2].checkbox(
+                "Converter",
+                value=True,
+                key=f"moeda_conv_compact_{col_m_sel}_{bseq}",
+                help="Converte os valores numéricos pelo fator de escala escolhido.",
+            )
+            btn_ap_col = m_cols[3]
+            btn_ap_todas = None
 
-        if tem_nao_real and len(m_cols) >= 5:
-            if m_cols[4].button("🇧🇷 Todas para R$", use_container_width=True, key=f"moeda_btn_all_brl_compact_{bseq}"):
-                salvar_snapshot_undo("Antes de converter todas as moedas para Real (R$)")
+        if btn_ap_col.button("Aplicar", type="primary", use_container_width=True, key=f"moeda_btn_ap_compact_{bseq}"):
+            mudar_moeda = eh_col_moeda and moeda_dest != "(Manter moeda)"
+            mudar_escala = escala_dest != "__KEEP__"
+            if not mudar_moeda and not mudar_escala:
+                st.toast("Escolha uma moeda ou escala para aplicar na coluna.", icon="ℹ️")
+            else:
+                salvar_snapshot_undo(f"Antes de alterar moeda/escala de '{col_map[col_m_sel]['label']}'")
                 if modo_ed_ativo and draft_at:
                     est["colunas"] = [dict(c) for c in draft_at["colunas"]]
                     est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
-                for cm in cols_moeda:
-                    m_orig_i, suf_i = extrair_moeda_e_sufixo(cm.get("unidade", ""))
-                    if m_orig_i != "R$":
-                        tx_i = obter_taxa_cambio_aprox(m_orig_i, "R$")
-                        aplicar_troca_moeda_coluna(est, cm["key"], "R$", suf_i, True, tx_i)
+
+                moeda_alvo = (moeda_dest if mudar_moeda else moeda_at) if eh_col_moeda else None
+                suf_alvo = escala_dest if mudar_escala else None
+                taxa_m = float(obter_taxa_cambio_aprox(moeda_at, moeda_alvo)) if (conv_m and eh_col_moeda and moeda_alvo and moeda_at != moeda_alvo) else 1.0
+                fator_esc_m = (fator_at / fator_escalas[escala_dest]) if (conv_m and mudar_escala and fator_escalas.get(escala_dest, 0) > 0) else 1.0
+
+                aplicar_troca_moeda_coluna(est, col_m_sel, moeda_alvo, suf_alvo, conv_m, taxa_m, fator_esc_m)
                 st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-                registrar_changelog("Converteu todas as colunas monetárias para Real (R$)")
+                nova_un_txt = next((c.get("unidade", "") for c in st.session_state["estudio_atual"]["colunas"] if c["key"] == col_m_sel), "")
+                registrar_changelog(f"Alterou unidade de '{col_map[col_m_sel]['label']}' para '{nova_un_txt or 'sem escala'}'")
                 st.session_state["_ed_draft"] = None
                 st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                 st.session_state["bridge_seq"] += 1
                 st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
                 _auto_sincronizar_projeto_nuvem_se_ativo()
-                st.toast("Todas as moedas convertidas para Real (R$)!", icon="🇧🇷")
+                st.toast(f"'{col_map[col_m_sel]['label']}' atualizado para '{nova_un_txt or 'sem escala'}'!", icon="💱")
                 st.rerun(scope="app")
 
+        if btn_ap_todas is not None and tem_moedas:
+            if btn_ap_todas.button(
+                "🌐 Aplicar em todas",
+                use_container_width=True,
+                key=f"moeda_btn_all_compact_{bseq}",
+                help="Aplica a moeda (e a escala, se selecionada) em todas as colunas de moeda de uma vez só.",
+            ):
+                mudar_moeda_all = moeda_dest != "(Manter moeda)"
+                mudar_esc_all = escala_dest != "__KEEP__"
+                if not mudar_moeda_all and not mudar_esc_all:
+                    st.toast("Selecione uma moeda e/ou escala para aplicar em todas as colunas de moeda.", icon="ℹ️")
+                else:
+                    salvar_snapshot_undo("Antes de aplicar moeda/escala em todas as colunas de moeda")
+                    if modo_ed_ativo and draft_at:
+                        est["colunas"] = [dict(c) for c in draft_at["colunas"]]
+                        est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
+                    for cm in cols_moeda:
+                        m_orig_i, suf_i = extrair_moeda_e_sufixo(cm.get("unidade", ""))
+                        _, fator_orig_i = extrair_escala_numerica(suf_i)
+                        m_alvo_i = moeda_dest if mudar_moeda_all else m_orig_i
+                        suf_alvo_i = escala_dest if mudar_esc_all else None
+                        tx_i = float(obter_taxa_cambio_aprox(m_orig_i, m_alvo_i)) if (conv_m and m_orig_i != m_alvo_i) else 1.0
+                        f_esc_i = (fator_orig_i / fator_escalas[escala_dest]) if (conv_m and mudar_esc_all and fator_escalas.get(escala_dest, 0) > 0) else 1.0
+                        aplicar_troca_moeda_coluna(est, cm["key"], m_alvo_i, suf_alvo_i, conv_m, tx_i, f_esc_i)
+                    st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+                    partes_log = []
+                    if mudar_moeda_all:
+                        partes_log.append(f"moeda {moeda_dest}")
+                    if mudar_esc_all:
+                        partes_log.append(f"escala {escala_dest or 'sem escala'}")
+                    registrar_changelog(f"Aplicou {' e '.join(partes_log)} em todas as colunas de moeda")
+                    st.session_state["_ed_draft"] = None
+                    st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                    st.session_state["bridge_seq"] += 1
+                    st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+                    _auto_sincronizar_projeto_nuvem_se_ativo()
+                    st.toast("Todas as colunas de moeda foram atualizadas!", icon="🌐")
+                    st.rerun(scope="app")
+
     df_filtrado = df_orig.copy()
-    for idx_d, f_cfg in enumerate(filtros_dif_cfg):
-        f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
-        if f_key_d in filtros_dif_escolhidos:
-            df_filtrado = aplicar_filtro_diferenciado(df_filtrado, f_cfg, filtros_dif_escolhidos[f_key_d])
-
-    for ck, sel in filtros_escolhidos.items():
-        df_filtrado = df_filtrado[df_filtrado[ck].astype(str).isin(sel)]
-
     if busca_txt and busca_txt.strip():
         df_filtrado = filtrar_dataframe_busca_rapida(df_filtrado, busca_txt)
 
@@ -3077,7 +3002,6 @@ def renderizar_secao_tabela_e_kpis() -> None:
     ph_titulo_tbl.subheader(f"📋 Tabela Interativa {txt_cont_tbl}")
 
     st.session_state["filtros_ativos_resumo"] = {
-        "categorias": filtros_escolhidos,
         "busca_texto": busca_txt.strip() if busca_txt else "",
     }
     df_para_cache = df_filtrado.drop(columns=["_cg_rid"], errors="ignore")
@@ -3178,16 +3102,32 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 )
                 conv_col_m = False
                 taxa_col_m = 1.0
+                fator_esc_col_m = 1.0
                 if novo_tp_r == "currency":
                     op_m_r = [sym for sym, _, _ in MOEDAS_SUPORTE]
                     m_cur_r, suf_cur_r = extrair_moeda_e_sufixo(meta_r.get("unidade", ""))
+                    esc_cur_cod, esc_cur_fat = extrair_escala_numerica(suf_cur_r)
                     idx_mr = op_m_r.index(m_cur_r) if m_cur_r in op_m_r else 0
                     m_sel_r = r3.selectbox("Moeda", op_m_r, index=idx_mr, key=f"ren_col_moeda_{col_ren}")
-                    suf_r_in = st.text_input("Sufixo de escala (ex: bi, mi)", value=suf_cur_r, key=f"ren_col_suf_{col_ren}")
-                    nova_un_r = montar_unidade_moeda(m_sel_r, suf_r_in)
-                    if meta_r.get("type") == "currency" and m_sel_r != m_cur_r:
-                        conv_col_m = st.checkbox(f"Converter valores ({m_cur_r} → {m_sel_r})", value=True, key=f"ren_col_conv_{col_ren}")
-                        if conv_col_m:
+
+                    escs_r = [e for e in ESCALAS_UNIDADE if e[1] != "__KEEP__"]
+                    op_esc_r = [cod for _, cod, _ in escs_r]
+                    lbl_esc_r = {cod: lbl_e for lbl_e, cod, _ in escs_r}
+                    fat_esc_r = {cod: fat_e for _, cod, fat_e in escs_r}
+                    idx_er = op_esc_r.index(esc_cur_cod) if esc_cur_cod in op_esc_r else 0
+                    esc_sel_r = st.selectbox(
+                        "Escala (mil, milhão, bilhão, trilhão...)",
+                        options=op_esc_r,
+                        index=idx_er,
+                        format_func=lambda c: lbl_esc_r.get(c, c),
+                        key=f"ren_col_esc_{col_ren}",
+                    )
+                    nova_un_r = montar_unidade_moeda(m_sel_r, esc_sel_r)
+                    mudou_m_r = (meta_r.get("type") == "currency" and m_sel_r != m_cur_r)
+                    mudou_e_r = (esc_sel_r != esc_cur_cod)
+                    if mudou_m_r or mudou_e_r:
+                        conv_col_m = st.checkbox("Converter valores (câmbio / escala)", value=True, key=f"ren_col_conv_{col_ren}")
+                        if conv_col_m and mudou_m_r:
                             taxa_col_m = st.number_input(
                                 f"Cotação (1 {m_cur_r} = ? {m_sel_r})",
                                 min_value=0.0001,
@@ -3197,6 +3137,8 @@ def renderizar_secao_tabela_e_kpis() -> None:
                                 format="%.4f",
                                 key=f"ren_col_tx_{col_ren}_{m_sel_r}",
                             )
+                        if conv_col_m and mudou_e_r and fat_esc_r.get(esc_sel_r, 0) > 0:
+                            fator_esc_col_m = esc_cur_fat / fat_esc_r[esc_sel_r]
                 else:
                     nova_un_r = r3.text_input("Unidade", value=meta_r.get("unidade", ""), key=f"ren_col_un_{col_ren}")
 
@@ -3206,7 +3148,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
                     est["dados"] = _limpar_rid_linhas(dados_ed_master)
                     if novo_tp_r == "currency":
                         m_dest_f, suf_dest_f = extrair_moeda_e_sufixo(nova_un_r)
-                        aplicar_troca_moeda_coluna(est, col_ren, m_dest_f, suf_dest_f, conv_col_m, taxa_col_m)
+                        aplicar_troca_moeda_coluna(est, col_ren, m_dest_f, suf_dest_f, conv_col_m, taxa_col_m, fator_esc_col_m)
                     else:
                         for c_item in est["colunas"]:
                             if c_item["key"] == col_ren:
@@ -3611,42 +3553,15 @@ def renderizar_estudio_grafico() -> None:
         eh_painel_lateral = bool(cfg.get("modo_expandido") and cfg.get("posicao_controles_exp") == "Ao lado")
 
         def _renderizar_controles_grafico() -> None:
-            with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
+            # ==================================================================
+            # 📌 BLOCO 1: EIXO X (Categorias / Tempo & Agrupamento)
+            # ==================================================================
+            with st.expander("📌 Eixo X (Categorias / Tempo & Agrupamento)", expanded=False):
                 if eh_painel_lateral:
-                    c1 = st.container()
-                    c3, c4 = st.columns(2, vertical_alignment="bottom")
+                    x_c1, x_c2 = st.columns(2, vertical_alignment="bottom")
+                    x_c3, x_c4 = st.columns(2, vertical_alignment="bottom")
                 else:
-                    c1, c3, c4 = st.columns([2.5, 1.8, 1.4], vertical_alignment="bottom")
-
-                cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key=f"graf_titulo_{gseq}")
-
-                op_agg = ["Nenhum (bruto)", "Soma", "Média", "Contagem", "Máximo", "Mínimo"]
-                idx_agg = op_agg.index(cfg.get("agregacao")) if cfg.get("agregacao") in op_agg else 0
-                cfg["agregacao"] = c3.selectbox("Agrupar Eixo X por", options=op_agg, index=idx_agg, key=f"graf_agg_{gseq}")
-
-                op_esc = ["Bruto", "Eixo Duplo", "Normalizado (0-100%)", "Z-Score", "Base 100", "% do Total", "Escala Logarítmica"]
-                idx_esc = op_esc.index(cfg.get("escala")) if cfg.get("escala") in op_esc else 0
-                nova_esc = c4.selectbox("Escala", options=op_esc, index=idx_esc, key=f"graf_escala_{gseq}")
-                if nova_esc != cfg.get("escala"):
-                    cfg["escala"] = nova_esc
-                    registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
-
-                # ==============================================================
-                # 📌 BLOCO EIXO X (Categorias / Tempo)
-                # ==============================================================
-                st.markdown(
-                    """
-                    <div style="background:rgba(15,23,42,0.65); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:10px 14px; margin-bottom:12px;">
-                        <span style="font-size:0.8rem; font-weight:700; color:#38BDF8; letter-spacing:0.04em;">📌 BLOCO EIXO X (Categorias / Tempo)</span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                if eh_painel_lateral:
-                    x_c1 = st.container()
-                    x_c2, x_c3 = st.columns(2, vertical_alignment="bottom")
-                else:
-                    x_c1, x_c2, x_c3 = st.columns([2.2, 1.7, 1.4], vertical_alignment="bottom")
+                    x_c1, x_c2, x_c3, x_c4 = st.columns([2.0, 1.5, 1.5, 1.4], vertical_alignment="bottom")
 
                 idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
                 novo_x = x_c1.selectbox("Eixo X (Coluna)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key=f"graf_eixo_x_{gseq}")
@@ -3655,10 +3570,14 @@ def renderizar_estudio_grafico() -> None:
                     cfg["filtro_categorias"] = []
                     registrar_changelog(f"Alterou Eixo X do gráfico para '{col_map[novo_x]['label']}'")
 
+                op_agg = ["Nenhum (bruto)", "Soma", "Média", "Contagem", "Máximo", "Mínimo"]
+                idx_agg = op_agg.index(cfg.get("agregacao")) if cfg.get("agregacao") in op_agg else 0
+                cfg["agregacao"] = x_c2.selectbox("Agrupar Eixo X por", options=op_agg, index=idx_agg, key=f"graf_agg_{gseq}")
+
                 op_ord_x = ["Ordem da tabela", "↑ Crescente", "↓ Decrescente"]
                 ord_x_ant = cfg.get("ordenacao_eixo_x") or "Ordem da tabela"
                 idx_ox = op_ord_x.index(ord_x_ant) if ord_x_ant in op_ord_x else 0
-                novo_ord_x = x_c2.selectbox("↕️ Ordenar Eixo X", options=op_ord_x, index=idx_ox, key=f"graf_ord_x_{gseq}")
+                novo_ord_x = x_c3.selectbox("↕️ Ordenar Eixo X", options=op_ord_x, index=idx_ox, key=f"graf_ord_x_{gseq}")
                 if novo_ord_x != ord_x_ant:
                     cfg["ordenacao_eixo_x"] = novo_ord_x
                     if novo_ord_x != "Ordem da tabela":
@@ -3670,7 +3589,7 @@ def renderizar_estudio_grafico() -> None:
                         st.session_state["_graf_wseq"] = wseq + 1
                         st.rerun()
 
-                cfg["pos_eixo_x"] = x_c3.radio(
+                cfg["pos_eixo_x"] = x_c4.radio(
                     "Posição do Eixo X",
                     options=["Embaixo", "Em cima"],
                     index=0 if cfg.get("pos_eixo_x", "Embaixo") != "Em cima" else 1,
@@ -3678,26 +3597,33 @@ def renderizar_estudio_grafico() -> None:
                     key=f"graf_pos_x_{gseq}",
                 )
 
-                st.markdown("<div style='height:4px;'></div>", unsafe_allow_html=True)
+                cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
+                if eh_painel_lateral:
+                    xf_c1 = st.container()
+                    xf_c2, xf_c3 = st.columns(2)
+                else:
+                    xf_c1, xf_c2, xf_c3 = st.columns([2.6, 1.2, 1.0], vertical_alignment="bottom")
 
-                # ==============================================================
-                # 📊 BLOCO EIXO Y (Séries / Métricas)
-                # ==============================================================
-                st.markdown(
-                    """
-                    <div style="background:rgba(15,23,42,0.65); border:1px solid rgba(74,222,128,0.35); border-radius:10px; padding:10px 14px; margin-bottom:12px;">
-                        <span style="font-size:0.8rem; font-weight:700; color:#4ADE80; letter-spacing:0.04em;">📊 BLOCO EIXO Y (Séries / Métricas)</span>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
+                if len(cats_unicas) <= 300:
+                    cfg["filtro_categorias"] = xf_c1.multiselect(
+                        "Filtrar itens/categorias do Eixo X (opcional)",
+                        options=cats_unicas,
+                        default=[c for c in (cfg.get("filtro_categorias") or []) if c in cats_unicas],
+                        key=f"graf_flt_cats_{gseq}",
+                    )
+                cfg["mostrar_todos_x"] = xf_c2.toggle("📋 Mostrar todos os nomes", value=bool(cfg.get("mostrar_todos_x", True)), key=f"graf_todos_x_{gseq}")
+                cfg["range_slider"] = xf_c3.toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key=f"graf_rslider_{gseq}")
 
+            # ==================================================================
+            # 📊 BLOCO 2: EIXO Y (Séries / Métricas & Escala)
+            # ==================================================================
+            with st.expander("📊 Eixo Y (Séries / Métricas & Escala)", expanded=False):
                 series_at = cfg.get("series") or []
                 if eh_painel_lateral:
                     b_add, b_rem = st.columns(2)
-                    y_pos_wrap = st.container()
+                    y_c1, y_c2 = st.columns(2, vertical_alignment="bottom")
                 else:
-                    col_ser_add, y_pos_wrap = st.columns([2.2, 2], vertical_alignment="bottom")
+                    col_ser_add, y_c1, y_c2 = st.columns([2.0, 1.4, 1.6], vertical_alignment="bottom")
                     with col_ser_add:
                         b_add, b_rem = st.columns(2)
 
@@ -3710,14 +3636,20 @@ def renderizar_estudio_grafico() -> None:
                     st.session_state["_graf_painel_add_serie"] = False
                     st.rerun()
 
-                with y_pos_wrap:
-                    cfg["pos_eixo_y"] = st.radio(
-                        "Posição do Eixo Y Principal",
-                        options=["Esquerdo", "Direito"],
-                        index=0 if cfg.get("pos_eixo_y", "Esquerdo") != "Direito" else 1,
-                        horizontal=True,
-                        key=f"graf_pos_y_{gseq}",
-                    )
+                op_esc = ["Bruto", "Eixo Duplo", "Normalizado (0-100%)", "Z-Score", "Base 100", "% do Total", "Escala Logarítmica"]
+                idx_esc = op_esc.index(cfg.get("escala")) if cfg.get("escala") in op_esc else 0
+                nova_esc = y_c1.selectbox("Escala", options=op_esc, index=idx_esc, key=f"graf_escala_{gseq}")
+                if nova_esc != cfg.get("escala"):
+                    cfg["escala"] = nova_esc
+                    registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
+
+                cfg["pos_eixo_y"] = y_c2.radio(
+                    "Posição do Eixo Y Principal",
+                    options=["Esquerdo", "Direito"],
+                    index=0 if cfg.get("pos_eixo_y", "Esquerdo") != "Direito" else 1,
+                    horizontal=True,
+                    key=f"graf_pos_y_{gseq}",
+                )
 
                 if st.session_state.get("_graf_painel_add_serie"):
                     a_c1, a_c2, a_c3 = st.columns([2, 1.2, 1.2], vertical_alignment="bottom")
@@ -3841,23 +3773,24 @@ def renderizar_estudio_grafico() -> None:
 
                 cfg["series"] = novas_series
 
-                cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
-                if eh_painel_lateral:
-                    f_g1 = st.container()
-                    f_g2, f_g3 = st.columns(2, vertical_alignment="bottom")
-                    f_g4 = st.container()
-                else:
-                    f_g1, f_g2, f_g3, f_g4 = st.columns([2.2, 1.1, 1.2, 1.4], vertical_alignment="bottom")
+                yt1, yt2 = st.columns(2)
+                cfg["mostrar_media"] = yt1.toggle("📏 Linha de Média", value=bool(cfg.get("mostrar_media")), key=f"graf_med_{gseq}")
+                cfg["conectar_lacunas"] = yt2.toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key=f"graf_gaps_{gseq}")
 
-                if len(cats_unicas) <= 300:
-                    cfg["filtro_categorias"] = f_g1.multiselect(
-                        "Filtrar itens/categorias no gráfico (opcional)",
-                        options=cats_unicas,
-                        default=[c for c in (cfg.get("filtro_categorias") or []) if c in cats_unicas],
-                        key=f"graf_flt_cats_{gseq}",
-                    )
-                cfg["top_n"] = f_g2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key=f"graf_top_n_{gseq}")
-                cfg["altura"] = f_g3.slider(
+            # ==================================================================
+            # 🎨 BLOCO 3: TÍTULO, TOP N, DIMENSÕES & APARÊNCIA
+            # ==================================================================
+            with st.expander("🎨 Título, Top N, Dimensões & Aparência", expanded=False):
+                if eh_painel_lateral:
+                    a_c1 = st.container()
+                    a_c2 = st.container()
+                    a_c3, a_c4 = st.columns(2, vertical_alignment="bottom")
+                else:
+                    a_c1, a_c2, a_c3, a_c4 = st.columns([2.4, 1.1, 1.3, 1.4], vertical_alignment="bottom")
+
+                cfg["titulo_grafico"] = a_c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key=f"graf_titulo_{gseq}")
+                cfg["top_n"] = a_c2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key=f"graf_top_n_{gseq}")
+                cfg["altura"] = a_c3.slider(
                     "Altura (px)",
                     min_value=280,
                     max_value=4500,
@@ -3866,7 +3799,7 @@ def renderizar_estudio_grafico() -> None:
                     key=f"graf_altura_{gseq}",
                     help="Em Barras Horizontais com muitos itens, aumente a altura (ex.: 2500–3600 px) para mostrar todos os rótulos com folga.",
                 )
-                cfg["largura"] = f_g4.slider(
+                cfg["largura"] = a_c4.slider(
                     "Largura (px) (0 = Auto 100%)",
                     min_value=0,
                     max_value=4500,
@@ -3876,13 +3809,9 @@ def renderizar_estudio_grafico() -> None:
                     help="0 usa 100% da largura da tela. Valores maiores habilitam rolagem horizontal no gráfico (ótimo para 190+ países).",
                 )
 
-                tgs = st.columns(3 if eh_painel_lateral else 6)
-                cfg["mostrar_rotulos"] = tgs[0].toggle("🏷️ Rótulos", value=bool(cfg.get("mostrar_rotulos")), key=f"graf_rot_{gseq}")
-                cfg["mostrar_media"] = tgs[1].toggle("📏 Média", value=bool(cfg.get("mostrar_media")), key=f"graf_med_{gseq}")
-                cfg["conectar_lacunas"] = tgs[2].toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key=f"graf_gaps_{gseq}")
-                cfg["range_slider"] = tgs[3 % len(tgs)].toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key=f"graf_rslider_{gseq}")
-                cfg["modo_rolagem_celular"] = tgs[4 % len(tgs)].toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key=f"graf_mobile_scroll_{gseq}")
-                cfg["mostrar_todos_x"] = tgs[5 % len(tgs)].toggle("📋 Mostrar todos os nomes", value=bool(cfg.get("mostrar_todos_x", True)), key=f"graf_todos_x_{gseq}")
+                at1, at2 = st.columns(2)
+                cfg["mostrar_rotulos"] = at1.toggle("🏷️ Rótulos nos dados", value=bool(cfg.get("mostrar_rotulos")), key=f"graf_rot_{gseq}")
+                cfg["modo_rolagem_celular"] = at2.toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key=f"graf_mobile_scroll_{gseq}")
 
         def _renderizar_area_grafico() -> None:
             fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
@@ -4385,7 +4314,6 @@ def renderizar_app_principal() -> None:
                 ],
                 "sugestoes": {
                     "ordenacao_padrao": {"coluna": "pib_tri", "direcao": "desc"},
-                    "filtros_sugeridos": [{"coluna": "regiao", "label": "Região"}],
                     "grafico_padrao": {
                         "titulo_grafico": "PIB (US$ Tri) vs Crescimento (%)",
                         "eixo_x": "pais",
