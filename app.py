@@ -2046,179 +2046,178 @@ def renderizar_estudio_grafico() -> None:
     col_map = {c["key"]: c for c in colunas}
     cfg = st.session_state.get("config_grafico") or gerar_config_grafico_padrao(est)
 
-    st.divider()
-    st.subheader("📈 Estúdio de Gráficos Personalizável")
+    st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
+    with st.expander("📈 Estúdio de Gráficos Personalizável — clique para minimizar/maximizar", expanded=True):
+        visoes_alt = (est.get("sugestoes") or {}).get("visoes_alternativas") or []
+        btn_cols = st.columns(min(4, max(1, len(visoes_alt) + 1)))
+        with btn_cols[0]:
+            if st.button("↺ Restaurar Padrão da IA", use_container_width=True, key="btn_restaurar_graf_ia"):
+                st.session_state["config_grafico"] = gerar_config_grafico_padrao(est)
+                registrar_changelog("Restaurou o gráfico padrão sugerido pela IA")
+                st.rerun()
 
-    visoes_alt = (est.get("sugestoes") or {}).get("visoes_alternativas") or []
-    btn_cols = st.columns(min(4, max(1, len(visoes_alt) + 1)))
-    with btn_cols[0]:
-        if st.button("↺ Restaurar Padrão da IA", use_container_width=True, key="btn_restaurar_graf_ia"):
-            st.session_state["config_grafico"] = gerar_config_grafico_padrao(est)
-            registrar_changelog("Restaurou o gráfico padrão sugerido pela IA")
-            st.rerun()
+        for idx_v, vis in enumerate(visoes_alt[:3]):
+            if isinstance(vis, dict):
+                nome_v = vis.get("nome") or f"Visão {idx_v + 1}"
+                with btn_cols[(idx_v + 1) % len(btn_cols)]:
+                    if st.button(f"✨ {nome_v}", use_container_width=True, key=f"btn_vis_alt_{idx_v}"):
+                        novo_cfg = dict(cfg)
+                        if vis.get("eixo_x") in col_keys:
+                            novo_cfg["eixo_x"] = vis["eixo_x"]
+                        if isinstance(vis.get("series"), list):
+                            s_ok = [s for s in vis["series"] if isinstance(s, dict) and s.get("coluna") in col_keys]
+                            if s_ok:
+                                novo_cfg["series"] = s_ok
+                        if vis.get("escala"):
+                            novo_cfg["escala"] = vis["escala"]
+                        novo_cfg["titulo_grafico"] = vis.get("titulo_grafico") or f"{est.get('titulo')} — {nome_v}"
+                        st.session_state["config_grafico"] = novo_cfg
+                        registrar_changelog(f"Aplicou visão alternativa '{nome_v}' no gráfico")
+                        st.rerun()
 
-    for idx_v, vis in enumerate(visoes_alt[:3]):
-        if isinstance(vis, dict):
-            nome_v = vis.get("nome") or f"Visão {idx_v + 1}"
-            with btn_cols[(idx_v + 1) % len(btn_cols)]:
-                if st.button(f"✨ {nome_v}", use_container_width=True, key=f"btn_vis_alt_{idx_v}"):
-                    novo_cfg = dict(cfg)
-                    if vis.get("eixo_x") in col_keys:
-                        novo_cfg["eixo_x"] = vis["eixo_x"]
-                    if isinstance(vis.get("series"), list):
-                        s_ok = [s for s in vis["series"] if isinstance(s, dict) and s.get("coluna") in col_keys]
-                        if s_ok:
-                            novo_cfg["series"] = s_ok
-                    if vis.get("escala"):
-                        novo_cfg["escala"] = vis["escala"]
-                    novo_cfg["titulo_grafico"] = vis.get("titulo_grafico") or f"{est.get('titulo')} — {nome_v}"
-                    st.session_state["config_grafico"] = novo_cfg
-                    registrar_changelog(f"Aplicou visão alternativa '{nome_v}' no gráfico")
+        df_fonte = st.session_state.get("_df_filtrado_cache")
+        if df_fonte is None or not isinstance(df_fonte, pd.DataFrame):
+            df_fonte = pd.DataFrame(est.get("dados") or [])
+
+        with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
+            c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4], vertical_alignment="bottom")
+            cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key="graf_titulo")
+
+            idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
+            novo_x = c2.selectbox("Eixo X (Categorias / Tempo)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key="graf_eixo_x")
+            if novo_x != cfg.get("eixo_x"):
+                cfg["eixo_x"] = novo_x
+                cfg["filtro_categorias"] = []
+                registrar_changelog(f"Alterou Eixo X do gráfico para '{col_map[novo_x]['label']}'")
+
+            op_agg = ["Nenhum (bruto)", "Soma", "Média", "Contagem", "Máximo", "Mínimo"]
+            idx_agg = op_agg.index(cfg.get("agregacao")) if cfg.get("agregacao") in op_agg else 0
+            cfg["agregacao"] = c3.selectbox("Agrupar Eixo X por", options=op_agg, index=idx_agg, key="graf_agg")
+
+            op_esc = ["Bruto", "Eixo Duplo", "Normalizado (0-100%)", "Z-Score", "Base 100", "% do Total", "Escala Logarítmica"]
+            idx_esc = op_esc.index(cfg.get("escala")) if cfg.get("escala") in op_esc else 0
+            nova_esc = c4.selectbox("Escala", options=op_esc, index=idx_esc, key="graf_escala")
+            if nova_esc != cfg.get("escala"):
+                cfg["escala"] = nova_esc
+                registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
+
+            series_at = cfg.get("series") or []
+            col_ser_add, col_ord_graf = st.columns([2, 2], vertical_alignment="bottom")
+            with col_ser_add:
+                b_add, b_rem = st.columns(2)
+                if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
+                    pal = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA"]
+                    usadas = {s["coluna"] for s in series_at}
+                    prox = next((k for k in col_keys if k not in usadas and k != cfg["eixo_x"]), col_keys[-1])
+                    series_at.append(
+                        {
+                            "coluna": prox,
+                            "tipo": "Linhas",
+                            "eixo_y": "Esquerdo",
+                            "cor": pal[len(series_at) % len(pal)],
+                        }
+                    )
+                    cfg["series"] = series_at
+                    registrar_changelog(f"Adicionou série '{col_map[prox]['label']}' ao gráfico")
                     st.rerun()
+                if b_rem.button("➖ Remover Última", use_container_width=True, disabled=len(series_at) <= 1, key="btn_rem_serie"):
+                    removida = series_at.pop()
+                    cfg["series"] = series_at
+                    registrar_changelog(f"Removeu série '{removida.get('coluna')}' do gráfico")
+                    st.rerun()
+            with col_ord_graf:
+                op_ord_g = ["Ordem da tabela", "Decrescente (Maior → Menor)", "Crescente (Menor → Maior)"]
+                idx_og = op_ord_g.index(cfg.get("ordenacao_grafico")) if cfg.get("ordenacao_grafico") in op_ord_g else 0
+                cfg["ordenacao_grafico"] = st.selectbox("↕️ Ordenação do Gráfico", options=op_ord_g, index=idx_og, key="graf_ord_dir")
 
-    df_fonte = st.session_state.get("_df_filtrado_cache")
-    if df_fonte is None or not isinstance(df_fonte, pd.DataFrame):
-        df_fonte = pd.DataFrame(est.get("dados") or [])
+            tipos_disponiveis = [
+                "Barras Verticais",
+                "Barras Horizontais",
+                "Linhas",
+                "Área",
+                "Dispersão",
+                "Bolhas",
+                "Pizza",
+                "Rosca",
+                "Radar",
+                "Treemap",
+                "Funil",
+                "Boxplot",
+                "Histograma",
+                "Heatmap",
+            ]
 
-    with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
-        c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4], vertical_alignment="bottom")
-        cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key="graf_titulo")
+            novas_series = []
+            for idx_s, s in enumerate(series_at):
+                sc1, sc2, sc3, sc4 = st.columns([2.2, 2, 1.3, 0.8], vertical_alignment="bottom")
+                idx_c = col_keys.index(s["coluna"]) if s.get("coluna") in col_keys else 0
+                c_sel = sc1.selectbox(f"Série {idx_s + 1} (Y)", options=col_keys, index=idx_c, format_func=lambda k: col_map[k]["label"], key=f"ser_col_{idx_s}")
+                idx_t = tipos_disponiveis.index(s["tipo"]) if s.get("tipo") in tipos_disponiveis else 0
+                t_sel = sc2.selectbox(f"Tipo {idx_s + 1}", options=tipos_disponiveis, index=idx_t, key=f"ser_tipo_{idx_s}")
+                e_sel = sc3.selectbox(f"Eixo {idx_s + 1}", options=["Esquerdo", "Direito"], index=0 if s.get("eixo_y") != "Direito" else 1, key=f"ser_eixo_{idx_s}")
+                cor_sel = sc4.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}")
+                novas_series.append({"coluna": c_sel, "tipo": t_sel, "eixo_y": e_sel, "cor": cor_sel})
+            cfg["series"] = novas_series
 
-        idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
-        novo_x = c2.selectbox("Eixo X (Categorias / Tempo)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key="graf_eixo_x")
-        if novo_x != cfg.get("eixo_x"):
-            cfg["eixo_x"] = novo_x
-            cfg["filtro_categorias"] = []
-            registrar_changelog(f"Alterou Eixo X do gráfico para '{col_map[novo_x]['label']}'")
-
-        op_agg = ["Nenhum (bruto)", "Soma", "Média", "Contagem", "Máximo", "Mínimo"]
-        idx_agg = op_agg.index(cfg.get("agregacao")) if cfg.get("agregacao") in op_agg else 0
-        cfg["agregacao"] = c3.selectbox("Agrupar Eixo X por", options=op_agg, index=idx_agg, key="graf_agg")
-
-        op_esc = ["Bruto", "Eixo Duplo", "Normalizado (0-100%)", "Z-Score", "Base 100", "% do Total", "Escala Logarítmica"]
-        idx_esc = op_esc.index(cfg.get("escala")) if cfg.get("escala") in op_esc else 0
-        nova_esc = c4.selectbox("Escala", options=op_esc, index=idx_esc, key="graf_escala")
-        if nova_esc != cfg.get("escala"):
-            cfg["escala"] = nova_esc
-            registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
-
-        series_at = cfg.get("series") or []
-        col_ser_add, col_ord_graf = st.columns([2, 2], vertical_alignment="bottom")
-        with col_ser_add:
-            b_add, b_rem = st.columns(2)
-            if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
-                pal = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA"]
-                usadas = {s["coluna"] for s in series_at}
-                prox = next((k for k in col_keys if k not in usadas and k != cfg["eixo_x"]), col_keys[-1])
-                series_at.append(
-                    {
-                        "coluna": prox,
-                        "tipo": "Linhas",
-                        "eixo_y": "Esquerdo",
-                        "cor": pal[len(series_at) % len(pal)],
-                    }
+            cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
+            f_g1, f_g2, f_g3 = st.columns([2.5, 1.2, 1.2], vertical_alignment="bottom")
+            if len(cats_unicas) <= 150:
+                cfg["filtro_categorias"] = f_g1.multiselect(
+                    "Filtrar itens/categorias no gráfico (opcional)",
+                    options=cats_unicas,
+                    default=[c for c in (cfg.get("filtro_categorias") or []) if c in cats_unicas],
+                    key="graf_flt_cats",
                 )
-                cfg["series"] = series_at
-                registrar_changelog(f"Adicionou série '{col_map[prox]['label']}' ao gráfico")
+            cfg["top_n"] = f_g2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key="graf_top_n")
+            cfg["altura"] = f_g3.slider("Altura (px)", min_value=320, max_value=820, value=int(cfg.get("altura") or 480), step=20, key="graf_altura")
+
+            tg1, tg2, tg3, tg4, tg5 = st.columns(5)
+            cfg["mostrar_rotulos"] = tg1.toggle("🏷️ Rótulos", value=bool(cfg.get("mostrar_rotulos")), key="graf_rot")
+            cfg["mostrar_media"] = tg2.toggle("📏 Média", value=bool(cfg.get("mostrar_media")), key="graf_med")
+            cfg["conectar_lacunas"] = tg3.toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key="graf_gaps")
+            cfg["range_slider"] = tg4.toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key="graf_rslider")
+            cfg["modo_rolagem_celular"] = tg5.toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key="graf_mobile_scroll")
+
+        st.session_state["config_grafico"] = cfg
+
+        fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
+
+        if alerta_escala:
+            st.warning("As séries selecionadas possuem magnitudes muito diferentes no mesmo eixo (>12x). Escolha um ajuste rápido:")
+            al1, al2 = st.columns(2)
+            if al1.button("⚖️ Ativar Eixo Duplo (Esquerdo/Direito)", use_container_width=True, key="btn_fix_eixo_duplo"):
+                cfg["escala"] = "Eixo Duplo"
+                if len(cfg["series"]) > 1:
+                    cfg["series"][1]["eixo_y"] = "Direito"
+                st.session_state["config_grafico"] = cfg
+                registrar_changelog("Ativou Eixo Duplo no gráfico devido a diferença de magnitudes")
                 st.rerun()
-            if b_rem.button("➖ Remover Última", use_container_width=True, disabled=len(series_at) <= 1, key="btn_rem_serie"):
-                removida = series_at.pop()
-                cfg["series"] = series_at
-                registrar_changelog(f"Removeu série '{removida.get('coluna')}' do gráfico")
+            if al2.button("📐 Normalizar Séries (0–100%)", use_container_width=True, key="btn_fix_norm"):
+                cfg["escala"] = "Normalizado (0-100%)"
+                st.session_state["config_grafico"] = cfg
+                registrar_changelog("Ativou escala Normalizada (0-100%) no gráfico")
                 st.rerun()
-        with col_ord_graf:
-            op_ord_g = ["Ordem da tabela", "Decrescente (Maior → Menor)", "Crescente (Menor → Maior)"]
-            idx_og = op_ord_g.index(cfg.get("ordenacao_grafico")) if cfg.get("ordenacao_grafico") in op_ord_g else 0
-            cfg["ordenacao_grafico"] = st.selectbox("↕️ Ordenação do Gráfico", options=op_ord_g, index=idx_og, key="graf_ord_dir")
 
-        tipos_disponiveis = [
-            "Barras Verticais",
-            "Barras Horizontais",
-            "Linhas",
-            "Área",
-            "Dispersão",
-            "Bolhas",
-            "Pizza",
-            "Rosca",
-            "Radar",
-            "Treemap",
-            "Funil",
-            "Boxplot",
-            "Histograma",
-            "Heatmap",
-        ]
+        for av in avisos:
+            st.info(av)
 
-        novas_series = []
-        for idx_s, s in enumerate(series_at):
-            sc1, sc2, sc3, sc4 = st.columns([2.2, 2, 1.3, 0.8], vertical_alignment="bottom")
-            idx_c = col_keys.index(s["coluna"]) if s.get("coluna") in col_keys else 0
-            c_sel = sc1.selectbox(f"Série {idx_s + 1} (Y)", options=col_keys, index=idx_c, format_func=lambda k: col_map[k]["label"], key=f"ser_col_{idx_s}")
-            idx_t = tipos_disponiveis.index(s["tipo"]) if s.get("tipo") in tipos_disponiveis else 0
-            t_sel = sc2.selectbox(f"Tipo {idx_s + 1}", options=tipos_disponiveis, index=idx_t, key=f"ser_tipo_{idx_s}")
-            e_sel = sc3.selectbox(f"Eixo {idx_s + 1}", options=["Esquerdo", "Direito"], index=0 if s.get("eixo_y") != "Direito" else 1, key=f"ser_eixo_{idx_s}")
-            cor_sel = sc4.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}")
-            novas_series.append({"coluna": c_sel, "tipo": t_sel, "eixo_y": e_sel, "cor": cor_sel})
-        cfg["series"] = novas_series
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            config={
+                "displaylogo": False,
+                "responsive": True,
+                "scrollZoom": not cfg.get("modo_rolagem_celular", False),
+            },
+        )
 
-        cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
-        f_g1, f_g2, f_g3 = st.columns([2.5, 1.2, 1.2], vertical_alignment="bottom")
-        if len(cats_unicas) <= 150:
-            cfg["filtro_categorias"] = f_g1.multiselect(
-                "Filtrar itens/categorias no gráfico (opcional)",
-                options=cats_unicas,
-                default=[c for c in (cfg.get("filtro_categorias") or []) if c in cats_unicas],
-                key="graf_flt_cats",
-            )
-        cfg["top_n"] = f_g2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key="graf_top_n")
-        cfg["altura"] = f_g3.slider("Altura (px)", min_value=320, max_value=820, value=int(cfg.get("altura") or 480), step=20, key="graf_altura")
-
-        tg1, tg2, tg3, tg4, tg5 = st.columns(5)
-        cfg["mostrar_rotulos"] = tg1.toggle("🏷️ Rótulos", value=bool(cfg.get("mostrar_rotulos")), key="graf_rot")
-        cfg["mostrar_media"] = tg2.toggle("📏 Média", value=bool(cfg.get("mostrar_media")), key="graf_med")
-        cfg["conectar_lacunas"] = tg3.toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key="graf_gaps")
-        cfg["range_slider"] = tg4.toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key="graf_rslider")
-        cfg["modo_rolagem_celular"] = tg5.toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key="graf_mobile_scroll")
-
-    st.session_state["config_grafico"] = cfg
-
-    fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
-
-    if alerta_escala:
-        st.warning("As séries selecionadas possuem magnitudes muito diferentes no mesmo eixo (>12x). Escolha um ajuste rápido:")
-        al1, al2 = st.columns(2)
-        if al1.button("⚖️ Ativar Eixo Duplo (Esquerdo/Direito)", use_container_width=True, key="btn_fix_eixo_duplo"):
-            cfg["escala"] = "Eixo Duplo"
-            if len(cfg["series"]) > 1:
-                cfg["series"][1]["eixo_y"] = "Direito"
-            st.session_state["config_grafico"] = cfg
-            registrar_changelog("Ativou Eixo Duplo no gráfico devido a diferença de magnitudes")
-            st.rerun()
-        if al2.button("📐 Normalizar Séries (0–100%)", use_container_width=True, key="btn_fix_norm"):
-            cfg["escala"] = "Normalizado (0-100%)"
-            st.session_state["config_grafico"] = cfg
-            registrar_changelog("Ativou escala Normalizada (0-100%) no gráfico")
-            st.rerun()
-
-    for av in avisos:
-        st.info(av)
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={
-            "displaylogo": False,
-            "responsive": True,
-            "scrollZoom": not cfg.get("modo_rolagem_celular", False),
-        },
-    )
-
-    html_graf = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
-    st.download_button(
-        "🌐 Baixar Gráfico Interativo (.html)",
-        data=html_graf,
-        file_name="grafico_interativo.html",
-        mime="text/html",
-    )
+        html_graf = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
+        st.download_button(
+            "🌐 Baixar Gráfico Interativo (.html)",
+            data=html_graf,
+            file_name="grafico_interativo.html",
+            mime="text/html",
+        )
 
 
 # ==============================================================================
