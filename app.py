@@ -2817,7 +2817,7 @@ def renderizar_app_principal() -> None:
     if not eh_local:
         projetos = carregar_lista_projetos_usuario(forcar=False)
         with st.expander(f"💾 Meus Projetos Salvos na Nuvem ({len(projetos)})", expanded=False):
-            p_c1, p_c2, p_c3 = st.columns([2.2, 1.2, 1.2], vertical_alignment="bottom")
+            p_c1, p_c2, p_c3, p_c4 = st.columns([2.1, 1.1, 1.1, 1.0], vertical_alignment="bottom")
             est_at = st.session_state.get("estudio_atual")
             nome_save = p_c1.text_input(
                 "Nome para salvar",
@@ -2835,6 +2835,28 @@ def renderizar_app_principal() -> None:
                 st.toast(msg, icon="✅" if ok else "⚠️")
                 if ok:
                     st.rerun()
+            if p_c4.button("🆕 Novo Projeto", use_container_width=True, disabled=not bool(est_at), key="btn_novo_projeto_zero"):
+                salvar_snapshot_undo("Antes de iniciar novo projeto do zero")
+                st.session_state["estudio_atual"] = None
+                st.session_state["config_grafico"] = {}
+                st.session_state["projeto_atual_id"] = None
+                st.session_state["changelog_usuario"] = []
+                st.session_state["filtros_ativos_resumo"] = {}
+                st.session_state["ordenacao_atual"] = {"coluna": "", "direcao": "desc"}
+                st.session_state["modo_edicao_tabela"] = False
+                st.session_state["_confirmar_descarte_edicao"] = False
+                st.session_state["_col_remover_confirmar"] = None
+                st.session_state["_ed_painel_col_aberto"] = False
+                st.session_state["_ed_draft"] = None
+                st.session_state["mostrar_renomear_proj"] = False
+                st.session_state["ultimo_pedido_ia"] = ""
+                st.session_state["ultimo_tema_ia"] = ""
+                st.session_state.pop("_df_filtrado_cache", None)
+                st.session_state.pop("ta_estudio_json", None)
+                st.session_state.pop("inp_nome_salvar_nuvem", None)
+                st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+                st.toast("Novo projeto iniciado do zero!", icon="🆕")
+                st.rerun()
 
             st.divider()
             if not projetos:
