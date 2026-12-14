@@ -2328,29 +2328,145 @@ def construir_figura_plotly(
 # 8. SEÇÕES MODULARES COM @st.fragment (ANTI-TRAVAMENTO & MOBILE-FRIENDLY)
 # ==============================================================================
 @st.fragment
+def _limpar_rid_linhas(linhas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    saida = []
+    for r in linhas:
+        if isinstance(r, dict):
+            c = dict(r)
+            c.pop("_cg_rid", None)
+            saida.append(c)
+    return saida
+
+
+def _reconciliar_edicao_tabela(
+    draft: Dict[str, Any],
+    res_ed: Any,
+    ed_token: str,
+    tem_filtro_ou_ord: bool,
+) -> None:
+    if not isinstance(res_ed, dict):
+        return
+    tok_ret = str(res_ed.get("session_token") or "")
+    if not tok_ret.startswith(f"{ed_token}|"):
+        return
+    views_rids = draft.setdefault("views_rids", {})
+    if tok_ret not in views_rids:
+        return
+
+    if isinstance(res_ed.get("colunas"), list):
+        draft["colunas"] = res_ed["colunas"]
+    if res_ed.get("dirty"):
+        draft["dirty"] = True
+
+    rows_ret = res_ed.get("dados")
+    if not isinstance(rows_ret, list):
+        return
+
+    rids_enviados = set(views_rids[tok_ret])
+    mapa_master = {r["_cg_rid"]: r for r in draft["dados_master"] if r.get("_cg_rid") is not None}
+    mapa_ret: Dict[str, Dict[str, Any]] = {}
+    novos_rids: List[str] = []
+
+    for r in rows_ret:
+        if not isinstance(r, dict):
+            continue
+        rid = r.get("_cg_rid")
+        if rid is None:
+            rid = f"new_{draft.get('next_rid', 1)}"
+            draft["next_rid"] = int(draft.get("next_rid", 1)) + 1
+            r = dict(r)
+            r["_cg_rid"] = rid
+        mapa_ret[rid] = dict(r)
+        if rid not in mapa_master:
+            novos_rids.append(rid)
+
+    nova_master: List[Dict[str, Any]] = []
+    if not tem_filtro_ou_ord and len(rids_enviados) == len(draft["dados_master"]):
+        for r in rows_ret:
+            if isinstance(r, dict) and r.get("_cg_rid") in mapa_ret:
+                nova_master.append(mapa_ret[r["_cg_rid"]])
+    else:
+        for r_orig in draft["dados_master"]:
+            rid = r_orig.get("_cg_rid")
+            if rid in rids_enviados:
+                if rid in mapa_ret:
+                    nova_master.append(mapa_ret[rid])
+            else:
+                nova_master.append(r_orig)
+        for rid_n in novos_rids:
+            nova_master.append(mapa_ret[rid_n])
+            draft.setdefault("pinned_rids", set()).add(rid_n)
+
+    draft["dados_master"] = nova_master
+    views_rids[tok_ret] = [r["_cg_rid"] for r in rows_ret if isinstance(r, dict) and r.get("_cg_rid") is not None]
+
+
+def _auto_sincronizar_projeto_nuvem_se_ativo() -> None:
+    auth_u = st.session_state.get("auth_user") or {}
+    if not auth_u.get("modo_local") and st.session_state.get("projeto_atual_id"):
+        ok_s, _ = salvar_projeto_supabase(criar_novo=False)
+        if ok_s:
+            st.toast("Sincronizado automaticamente na nuvem!", icon="☁️")
+
+
 def renderizar_secao_tabela_e_kpis() -> None:
     est = st.session_state.get("estudio_atual")
     if not est:
         return
 
-    colunas = est.get("colunas") or []
-    dados = est.get("dados") or []
-    if not colunas:
+    bseq = st.session_state.get("bridge_seq", 1)
+    modo_ed_ativo = bool(st.session_state.get("modo_edicao_tabela", False))
+    ed_token = f"{bseq}_{st.session_state.get('_ed_session_seq', 1)}"
+
+    colunas_base = est.get("colunas") or []
+    dados_base = est.get("dados") or []
+    if not colunas_base:
         st.info("Nenhuma coluna definida ainda.")
         return
 
-    df_orig = pd.DataFrame(dados)
+    draft_at: Optional[Dict[str, Any]] = None
+    if modo_ed_ativo:
+        draft_at = st.session_state.get("_ed_draft")
+        if not isinstance(draft_at, dict) or draft_at.get("token") != ed_token or not isinstance(draft_at.get("dados_master"), list):
+            draft_at = {
+                "token": ed_token,
+                "dirty": False,
+                "colunas": [dict(c) for c in colunas_base],
+                "dados_master": [dict(r, _cg_rid=f"r_{i}") for i, r in enumerate(dados_base)],
+                "next_rid": len(dados_base) + 1,
+                "views_rids": {},
+                "pinned_rids": set(),
+                "last_view_sig": "",
+                "last_tem_filtro": False,
+            }
+            st.session_state["_ed_draft"] = draft_at
+        else:
+            prev_res = st.session_state.get("cg_table_editor_main")
+            _reconciliar_edicao_tabela(draft_at, prev_res, ed_token, bool(draft_at.get("last_tem_filtro", False)))
+
+        colunas = draft_at["colunas"]
+        dados_fonte_tabela = draft_at["dados_master"]
+    else:
+        colunas = colunas_base
+        dados_fonte_tabela = dados_base
+
+    df_orig = pd.DataFrame(dados_fonte_tabela)
     for c in colunas:
         if c["key"] not in df_orig.columns:
             df_orig[c["key"]] = None
     col_keys = [c["key"] for c in colunas]
-    df_orig = df_orig[col_keys]
+    if modo_ed_ativo and "_cg_rid" in df_orig.columns:
+        df_orig = df_orig[col_keys + ["_cg_rid"]]
+    else:
+        df_orig = df_orig[col_keys]
     col_map = {c["key"]: c for c in colunas}
 
-    sug_filtros = (est.get("sugestoes") or {}).get("filtros_sugeridos") or []
+    sugestoes_est = est.get("sugestoes") or {}
+    sug_filtros = sugestoes_est.get("filtros_sugeridos") or []
+    filtros_dif_cfg = [f for f in (sugestoes_est.get("filtros_diferenciados") or []) if isinstance(f, dict) and f.get("opcoes")]
     cols_sug_keys = [f.get("coluna") for f in sug_filtros if isinstance(f, dict) and f.get("coluna") in col_keys]
-    cols_texto = [c["key"] for c in colunas if c["type"] in ("text", "date")]
-    cols_num = [c["key"] for c in colunas if c["type"] in ("number", "currency", "percent")]
+    cols_texto = [c["key"] for c in colunas if c.get("type") in ("text", "date")]
+    cols_num = [c["key"] for c in colunas if c.get("type") in ("number", "currency", "percent")]
 
     with st.expander("📚 Fontes e Data de Referência", expanded=False):
         st.write(f"**Data / Período de Referência:** {est.get('data_referencia') or 'Não informada'}")
@@ -2362,7 +2478,30 @@ def renderizar_secao_tabela_e_kpis() -> None:
             st.caption("Nenhuma fonte listada para este conjunto de dados.")
 
     filtros_escolhidos: Dict[str, Any] = {}
-    with st.expander("🔍 Filtros por Categoria & Cards de Resumo (KPIs)", expanded=False):
+    filtros_dif_escolhidos: Dict[str, str] = {}
+    flt_salvo = st.session_state.get("filtros_ativos_resumo") or {}
+    cats_salvas = flt_salvo.get("categorias") if isinstance(flt_salvo.get("categorias"), dict) else {}
+    dif_salvos = st.session_state.get("_filtros_dif_ativos") or {}
+
+    with st.expander("🔍 Filtros Inteligentes & Cards de Resumo (KPIs)", expanded=bool(filtros_dif_cfg)):
+        if filtros_dif_cfg:
+            fd_cols_ui = st.columns(min(3, len(filtros_dif_cfg)))
+            for idx_d, f_cfg in enumerate(filtros_dif_cfg):
+                lbl_d = str(f_cfg.get("label") or f"Filtro {idx_d + 1}")
+                f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
+                opcs_d = ["Todos"] + [str(o.get("nome")) for o in f_cfg["opcoes"] if isinstance(o, dict) and o.get("nome")]
+                val_def_d = dif_salvos.get(f_key_d, "Todos")
+                idx_def_d = opcs_d.index(val_def_d) if val_def_d in opcs_d else 0
+                sel_d = fd_cols_ui[idx_d % len(fd_cols_ui)].selectbox(
+                    lbl_d,
+                    options=opcs_d,
+                    index=idx_def_d,
+                    key=f"flt_dif_{idx_d}_{bseq}",
+                )
+                if sel_d and sel_d != "Todos":
+                    filtros_dif_escolhidos[f_key_d] = sel_d
+            st.session_state["_filtros_dif_ativos"] = dict(filtros_dif_escolhidos)
+
         cols_para_filtrar = list(dict.fromkeys(cols_sug_keys + [c for c in cols_texto[:2] if c not in cols_sug_keys]))
         if cols_para_filtrar:
             f_cols_ui = st.columns(min(3, len(cols_para_filtrar)))
@@ -2370,32 +2509,44 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 opcoes = sorted({str(v) for v in df_orig[ck].dropna().tolist() if str(v).strip() != ""})
                 if 1 < len(opcoes) <= 100:
                     lbl_f = col_map[ck]["label"]
+                    def_cats = [v for v in (cats_salvas.get(ck) or []) if v in opcoes]
                     sel = f_cols_ui[idx % len(f_cols_ui)].multiselect(
                         f"Filtrar: {lbl_f}",
                         options=opcoes,
-                        key=f"flt_cat_{ck}_{st.session_state['bridge_seq']}",
+                        default=def_cats,
+                        key=f"flt_cat_{ck}_{bseq}",
                     )
                     if sel:
                         filtros_escolhidos[ck] = sel
 
         df_kpi_base = df_orig.copy()
+        for idx_d, f_cfg in enumerate(filtros_dif_cfg):
+            f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
+            if f_key_d in filtros_dif_escolhidos:
+                df_kpi_base = aplicar_filtro_diferenciado(df_kpi_base, f_cfg, filtros_dif_escolhidos[f_key_d])
         for ck, sel in filtros_escolhidos.items():
             df_kpi_base = df_kpi_base[df_kpi_base[ck].astype(str).isin(sel)]
 
-        busca_atual_ss = str(st.session_state.get("flt_busca_geral") or "")
+        busca_key = f"flt_busca_geral_{bseq}"
+        busca_atual_ss = str(st.session_state.get(busca_key) if busca_key in st.session_state else (flt_salvo.get("busca_texto") or ""))
         if busca_atual_ss.strip():
             termo_ss = busca_atual_ss.strip().lower()
-            mask_ss = df_kpi_base.astype(str).apply(lambda col: col.str.lower().str.contains(termo_ss, regex=False, na=False)).any(axis=1)
+            cols_busca_kpi = [c for c in df_kpi_base.columns if c != "_cg_rid"]
+            mask_ss = df_kpi_base[cols_busca_kpi].astype(str).apply(lambda col: col.str.lower().str.contains(termo_ss, regex=False, na=False)).any(axis=1)
             df_kpi_base = df_kpi_base[mask_ss]
 
         kpi_col_sel = cols_num[0] if cols_num else None
         if len(cols_num) > 1:
+            kpi_saved = st.session_state.get("_kpi_col_saved") or ""
+            idx_kpi = cols_num.index(kpi_saved) if kpi_saved in cols_num else 0
             kpi_col_sel = st.selectbox(
                 "📌 Indicador para os Cards de Resumo (KPIs)",
                 options=cols_num,
+                index=idx_kpi,
                 format_func=lambda k: col_map[k]["label"],
-                key="sel_kpi_col",
+                key=f"sel_kpi_col_{bseq}",
             )
+            st.session_state["_kpi_col_saved"] = kpi_col_sel
 
         k1, k2, k3, k4 = st.columns(4)
         with k1:
@@ -2420,16 +2571,97 @@ def renderizar_secao_tabela_e_kpis() -> None:
         with k4:
             st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Média</div><div class="cg-kpi-val" style="color:#38BDF8">{v_med}</div></div>', unsafe_allow_html=True)
 
-        st.markdown('<div style="height: 14px;"></div>', unsafe_allow_html=True)
+        st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
+
+    cols_moeda = [c for c in colunas if c.get("type") == "currency"]
+    if cols_moeda:
+        with st.expander(f"💱 Moedas das Colunas ({len(cols_moeda)} coluna(s) monetária(s) · Padrão: Real R$)", expanded=False):
+            op_moedas = [sym for sym, _, _ in MOEDAS_SUPORTE]
+            lbl_moedas = {sym: f"{sym} — {nome}" for sym, _, nome in MOEDAS_SUPORTE}
+            m_c1, m_c2, m_c3, m_c4 = st.columns([2, 1.8, 1, 1.3], vertical_alignment="bottom")
+            keys_moeda = [c["key"] for c in cols_moeda]
+            col_m_sel = m_c1.selectbox(
+                "Coluna com moeda",
+                options=keys_moeda,
+                format_func=lambda k: f"{col_map[k]['label']} [{col_map[k].get('unidade') or 'R$'}]",
+                key=f"moeda_col_sel_{bseq}",
+            )
+            moeda_at, suf_at = extrair_moeda_e_sufixo(col_map[col_m_sel].get("unidade", ""))
+            idx_m_dest = op_moedas.index("R$") if "R$" in op_moedas else 0
+            moeda_dest = m_c2.selectbox(
+                "Nova moeda",
+                options=op_moedas,
+                index=idx_m_dest,
+                format_func=lambda s: lbl_moedas.get(s, s),
+                key=f"moeda_dest_{col_m_sel}_{bseq}",
+            )
+            suf_dest = m_c3.text_input("Escala (ex: bi, mi)", value=suf_at, key=f"moeda_suf_{col_m_sel}_{bseq}")
+            conv_m = m_c4.checkbox(
+                "Converter valores",
+                value=(moeda_at != moeda_dest),
+                key=f"moeda_conv_{col_m_sel}_{bseq}",
+            )
+            taxa_m = 1.0
+            if conv_m and moeda_at != moeda_dest:
+                taxa_sug = obter_taxa_cambio_aprox(moeda_at, moeda_dest)
+                taxa_m = st.number_input(
+                    f"Cotação (1 {moeda_at} = ? {moeda_dest})",
+                    min_value=0.0001,
+                    max_value=1000000.0,
+                    value=float(taxa_sug),
+                    step=0.01,
+                    format="%.4f",
+                    key=f"moeda_taxa_{col_m_sel}_{moeda_dest}_{bseq}",
+                )
+            mb1, mb2 = st.columns(2)
+            if mb1.button("💱 Aplicar Troca de Moeda", type="primary", use_container_width=True, key=f"moeda_btn_ap_{bseq}"):
+                salvar_snapshot_undo(f"Antes de trocar moeda de '{col_map[col_m_sel]['label']}'")
+                if modo_ed_ativo and draft_at:
+                    est["colunas"] = [dict(c) for c in draft_at["colunas"]]
+                    est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
+                aplicar_troca_moeda_coluna(est, col_m_sel, moeda_dest, suf_dest, conv_m, taxa_m)
+                st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+                registrar_changelog(
+                    f"Alterou moeda de '{col_map[col_m_sel]['label']}' para '{montar_unidade_moeda(moeda_dest, suf_dest)}'"
+                    + (f" (convertido com taxa {taxa_m:.4f})" if conv_m and moeda_at != moeda_dest else "")
+                )
+                st.session_state["_ed_draft"] = None
+                st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                st.session_state["bridge_seq"] += 1
+                st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+                _auto_sincronizar_projeto_nuvem_se_ativo()
+                st.toast("Moeda atualizada!", icon="💱")
+                st.rerun(scope="app")
+
+            tem_nao_real = any(extrair_moeda_e_sufixo(c.get("unidade", ""))[0] != "R$" for c in cols_moeda)
+            if tem_nao_real:
+                if mb2.button("🇧🇷 Converter Todas para Real (R$)", use_container_width=True, key=f"moeda_btn_all_brl_{bseq}"):
+                    salvar_snapshot_undo("Antes de converter todas as moedas para Real (R$)")
+                    if modo_ed_ativo and draft_at:
+                        est["colunas"] = [dict(c) for c in draft_at["colunas"]]
+                        est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
+                    for cm in cols_moeda:
+                        m_orig_i, suf_i = extrair_moeda_e_sufixo(cm.get("unidade", ""))
+                        if m_orig_i != "R$":
+                            tx_i = obter_taxa_cambio_aprox(m_orig_i, "R$")
+                            aplicar_troca_moeda_coluna(est, cm["key"], "R$", suf_i, True, tx_i)
+                    st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+                    registrar_changelog("Converteu todas as colunas monetárias para Real (R$)")
+                    st.session_state["_ed_draft"] = None
+                    st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
+                    st.session_state["bridge_seq"] += 1
+                    st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+                    _auto_sincronizar_projeto_nuvem_se_ativo()
+                    st.toast("Todas as moedas convertidas para Real (R$)!", icon="🇧🇷")
+                    st.rerun(scope="app")
 
     col_t1, col_t2 = st.columns([3, 1], vertical_alignment="center")
     with col_t1:
-        st.subheader("📋 Tabela Interativa")
+        ph_titulo_tbl = st.empty()
     with col_t2:
         tgl_key = f"tgl_modo_edicao_{st.session_state.get('_tgl_ed_seq', 0)}"
-        modo_ed_atual = bool(st.session_state.get("modo_edicao_tabela", False))
-        modo_ed = st.toggle("✏️ Modo Edição Direta", value=modo_ed_atual, key=tgl_key)
-        if modo_ed != modo_ed_atual:
+        modo_ed = st.toggle("✏️ Modo Edição Direta", value=modo_ed_ativo, key=tgl_key)
+        if modo_ed != modo_ed_ativo:
             if modo_ed:
                 st.session_state["modo_edicao_tabela"] = True
                 st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
@@ -2439,12 +2671,10 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 st.session_state["_ed_painel_col_aberto"] = False
                 st.rerun(scope="app")
             else:
-                ed_token_chk = f"{st.session_state.get('bridge_seq', 1)}_{st.session_state.get('_ed_session_seq', 1)}"
-                draft_chk = st.session_state.get("_ed_draft")
                 tem_pendencias = bool(
-                    isinstance(draft_chk, dict)
-                    and draft_chk.get("token") == ed_token_chk
-                    and draft_chk.get("dirty")
+                    isinstance(draft_at, dict)
+                    and draft_at.get("token") == ed_token
+                    and draft_at.get("dirty")
                 )
                 if tem_pendencias:
                     st.session_state["_confirmar_descarte_edicao"] = True
@@ -2458,7 +2688,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
                     st.session_state["_ed_painel_col_aberto"] = False
                     st.rerun(scope="app")
 
-    if st.session_state.get("_confirmar_descarte_edicao") and st.session_state.get("modo_edicao_tabela"):
+    if st.session_state.get("_confirmar_descarte_edicao") and modo_ed_ativo:
         st.warning("⚠️ Você iniciou alterações na tabela que ainda não foram salvas. Deseja descartar as mudanças?")
         cd1, cd2 = st.columns(2)
         if cd1.button("🗑️ Sim, descartar mudanças", type="primary", use_container_width=True, key="btn_descartar_ed_tabela"):
@@ -2476,7 +2706,12 @@ def renderizar_secao_tabela_e_kpis() -> None:
 
     # Busca rápida + Ordenação (Crescente / Decrescente) logo acima da tabela
     c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1.3], vertical_alignment="bottom")
-    busca_txt = c_busca.text_input("🔎 Busca rápida na tabela", placeholder="Digite para filtrar qualquer palavra...", key="flt_busca_geral")
+    busca_txt = c_busca.text_input(
+        "🔎 Busca rápida na tabela",
+        value=str(flt_salvo.get("busca_texto") or ""),
+        placeholder="Digite para filtrar qualquer palavra...",
+        key=busca_key,
+    )
 
     ord_atual = st.session_state.get("ordenacao_atual") or {}
     opcoes_ord = ["(Ordem original)"] + col_keys
@@ -2486,7 +2721,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         options=opcoes_ord,
         index=idx_ord,
         format_func=lambda k: "(Ordem original)" if k == "(Ordem original)" else col_map[k]["label"],
-        key="sel_ord_col",
+        key=f"sel_ord_col_{bseq}",
     )
     dir_ord_sel = c_ord_dir.radio(
         "Ordem",
@@ -2494,37 +2729,54 @@ def renderizar_secao_tabela_e_kpis() -> None:
         index=0 if ord_atual.get("direcao", "desc") == "desc" else 1,
         format_func=lambda d: "↓ Decrescente" if d == "desc" else "↑ Crescente",
         horizontal=True,
-        key="sel_ord_dir",
+        key=f"sel_ord_dir_{bseq}",
     )
 
-    if (col_ord_sel != "(Ordem original)" and col_ord_sel != ord_atual.get("coluna")) or (dir_ord_sel != ord_atual.get("direcao")):
-        nova_ord = {"coluna": "" if col_ord_sel == "(Ordem original)" else col_ord_sel, "direcao": dir_ord_sel}
+    col_ord_norm = "" if col_ord_sel == "(Ordem original)" else col_ord_sel
+    if col_ord_norm != (ord_atual.get("coluna") or "") or dir_ord_sel != (ord_atual.get("direcao") or "desc"):
+        nova_ord = {"coluna": col_ord_norm, "direcao": dir_ord_sel}
         st.session_state["ordenacao_atual"] = nova_ord
         if nova_ord["coluna"]:
             registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
 
     df_filtrado = df_orig.copy()
+    for idx_d, f_cfg in enumerate(filtros_dif_cfg):
+        f_key_d = str(f_cfg.get("key") or f"dif_{idx_d}")
+        if f_key_d in filtros_dif_escolhidos:
+            df_filtrado = aplicar_filtro_diferenciado(df_filtrado, f_cfg, filtros_dif_escolhidos[f_key_d])
+
     for ck, sel in filtros_escolhidos.items():
         df_filtrado = df_filtrado[df_filtrado[ck].astype(str).isin(sel)]
 
     if busca_txt and busca_txt.strip():
         termo = busca_txt.strip().lower()
-        mask = df_filtrado.astype(str).apply(lambda col: col.str.lower().str.contains(termo, regex=False, na=False)).any(axis=1)
+        cols_busca = [c for c in df_filtrado.columns if c != "_cg_rid"]
+        mask = df_filtrado[cols_busca].astype(str).apply(lambda col: col.str.lower().str.contains(termo, regex=False, na=False)).any(axis=1)
         df_filtrado = df_filtrado[mask]
 
-    if col_ord_sel and col_ord_sel != "(Ordem original)" and col_ord_sel in df_filtrado.columns:
+    if col_ord_norm and col_ord_norm in df_filtrado.columns:
         df_filtrado = df_filtrado.sort_values(
-            by=col_ord_sel,
+            by=col_ord_norm,
             ascending=(dir_ord_sel == "asc"),
             na_position="last",
             kind="mergesort",
         )
 
+    qtd_tot_reg = len(df_orig)
+    qtd_flt_reg = len(df_filtrado)
+    txt_cont_tbl = (
+        f"({qtd_flt_reg} de {qtd_tot_reg} registros)"
+        if qtd_flt_reg != qtd_tot_reg
+        else f"({qtd_tot_reg} registros)"
+    )
+    ph_titulo_tbl.subheader(f"📋 Tabela Interativa {txt_cont_tbl}")
+
     st.session_state["filtros_ativos_resumo"] = {
         "categorias": filtros_escolhidos,
         "busca_texto": busca_txt.strip() if busca_txt else "",
     }
-    st.session_state["_df_filtrado_cache"] = df_filtrado
+    df_para_cache = df_filtrado.drop(columns=["_cg_rid"], errors="ignore")
+    st.session_state["_df_filtrado_cache"] = df_para_cache
 
     column_cfg = {}
     for idx, c in enumerate(colunas):
@@ -2543,21 +2795,13 @@ def renderizar_secao_tabela_e_kpis() -> None:
         else:
             column_cfg[k] = st.column_config.TextColumn(lbl, pinned=pinned)
 
-    if st.session_state.get("modo_edicao_tabela"):
-        ed_token = f"{st.session_state.get('bridge_seq', 1)}_{st.session_state.get('_ed_session_seq', 1)}"
-        draft_at = st.session_state.get("_ed_draft")
-        if isinstance(draft_at, dict) and draft_at.get("token") == ed_token and isinstance(draft_at.get("colunas"), list):
-            colunas_ed = draft_at["colunas"]
-            dados_ed = draft_at.get("dados") if isinstance(draft_at.get("dados"), list) else dados
-            dirty_ed = bool(draft_at.get("dirty"))
-        else:
-            colunas_ed = colunas
-            dados_ed = dados
-            dirty_ed = False
+    if modo_ed_ativo and draft_at is not None:
+        colunas_ed = draft_at["colunas"]
+        dados_ed_master = draft_at["dados_master"]
+        dirty_ed = bool(draft_at.get("dirty"))
 
         col_map_ed = {c["key"]: c for c in colunas_ed}
         col_keys_ed = [c["key"] for c in colunas_ed]
-        cols_num_ed = [c["key"] for c in colunas_ed if c.get("type") in ("number", "currency", "percent")]
 
         k_rem_pend = st.session_state.get("_col_remover_confirmar")
         if k_rem_pend and k_rem_pend in col_map_ed:
@@ -2567,17 +2811,19 @@ def renderizar_secao_tabela_e_kpis() -> None:
             if rc_ok.button("✅ Sim, remover coluna", type="primary", use_container_width=True, key="btn_conf_rem_col_direta"):
                 salvar_snapshot_undo(f"Antes de remover coluna '{lbl_rem_pend}'")
                 novas_cols_rem = [c for c in colunas_ed if c["key"] != k_rem_pend]
-                novos_dados_rem = [dict(r) for r in dados_ed]
+                novos_dados_rem = _limpar_rid_linhas(dados_ed_master)
                 for r in novos_dados_rem:
                     r.pop(k_rem_pend, None)
                 est["colunas"] = [dict(c) for c in novas_cols_rem]
-                est["dados"] = [dict(r) for r in novos_dados_rem]
+                est["dados"] = novos_dados_rem
                 limpar_referencias_quebradas()
                 registrar_changelog(f"Removeu definitivamente a coluna '{lbl_rem_pend}' — NÃO recriar")
                 st.session_state["_col_remover_confirmar"] = None
                 st.session_state["_ed_draft"] = None
                 st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                 st.session_state["bridge_seq"] += 1
+                st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+                _auto_sincronizar_projeto_nuvem_se_ativo()
                 st.toast(f"Coluna '{lbl_rem_pend}' removida!", icon="🗑️")
                 st.rerun(scope="app")
             if rc_cancel.button("✖️ Cancelar remoção", use_container_width=True, key="btn_canc_rem_col_direta"):
@@ -2585,9 +2831,9 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 st.rerun()
 
         if st.session_state.get("_ed_painel_col_aberto"):
-            with st.expander("🔧 Alterar Tipo / Unidade da Coluna", expanded=True):
+            with st.expander("🔧 Alterar Tipo / Moeda / Unidade da Coluna", expanded=True):
                 h_p1, h_p2 = st.columns([4, 1], vertical_alignment="center")
-                h_p1.caption("Altere o tipo de dado ou a unidade da coluna selecionada:")
+                h_p1.caption("Altere o tipo de dado, moeda ou unidade da coluna selecionada:")
                 if h_p2.button("✖️ Fechar", use_container_width=True, key="btn_fechar_painel_col"):
                     st.session_state["_ed_painel_col_aberto"] = False
                     st.rerun()
@@ -2610,39 +2856,93 @@ def renderizar_secao_tabela_e_kpis() -> None:
                     index=tipos_l.index(meta_r["type"]) if meta_r["type"] in tipos_l else 0,
                     key=f"ren_col_tp_{col_ren}",
                 )
-                nova_un_r = r3.text_input("Unidade", value=meta_r.get("unidade", ""), key=f"ren_col_un_{col_ren}")
+                conv_col_m = False
+                taxa_col_m = 1.0
+                if novo_tp_r == "currency":
+                    op_m_r = [sym for sym, _, _ in MOEDAS_SUPORTE]
+                    m_cur_r, suf_cur_r = extrair_moeda_e_sufixo(meta_r.get("unidade", ""))
+                    idx_mr = op_m_r.index(m_cur_r) if m_cur_r in op_m_r else 0
+                    m_sel_r = r3.selectbox("Moeda", op_m_r, index=idx_mr, key=f"ren_col_moeda_{col_ren}")
+                    suf_r_in = st.text_input("Sufixo de escala (ex: bi, mi)", value=suf_cur_r, key=f"ren_col_suf_{col_ren}")
+                    nova_un_r = montar_unidade_moeda(m_sel_r, suf_r_in)
+                    if meta_r.get("type") == "currency" and m_sel_r != m_cur_r:
+                        conv_col_m = st.checkbox(f"Converter valores ({m_cur_r} → {m_sel_r})", value=True, key=f"ren_col_conv_{col_ren}")
+                        if conv_col_m:
+                            taxa_col_m = st.number_input(
+                                f"Cotação (1 {m_cur_r} = ? {m_sel_r})",
+                                min_value=0.0001,
+                                max_value=1000000.0,
+                                value=float(obter_taxa_cambio_aprox(m_cur_r, m_sel_r)),
+                                step=0.01,
+                                format="%.4f",
+                                key=f"ren_col_tx_{col_ren}_{m_sel_r}",
+                            )
+                else:
+                    nova_un_r = r3.text_input("Unidade", value=meta_r.get("unidade", ""), key=f"ren_col_un_{col_ren}")
+
                 if st.button("Aplicar Tipo / Unidade", type="primary", key="btn_exec_ren_col"):
                     salvar_snapshot_undo(f"Antes de alterar tipo/unidade de '{meta_r['label']}'")
                     est["colunas"] = [dict(c) for c in colunas_ed]
-                    est["dados"] = [dict(r) for r in dados_ed]
-                    for c_item in est["colunas"]:
-                        if c_item["key"] == col_ren:
-                            c_item["type"] = novo_tp_r
-                            c_item["unidade"] = nova_un_r.strip()
+                    est["dados"] = _limpar_rid_linhas(dados_ed_master)
+                    if novo_tp_r == "currency":
+                        m_dest_f, suf_dest_f = extrair_moeda_e_sufixo(nova_un_r)
+                        aplicar_troca_moeda_coluna(est, col_ren, m_dest_f, suf_dest_f, conv_col_m, taxa_col_m)
+                    else:
+                        for c_item in est["colunas"]:
+                            if c_item["key"] == col_ren:
+                                c_item["type"] = novo_tp_r
+                                c_item["unidade"] = nova_un_r.strip()
                     st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
                     registrar_changelog(f"Alterou coluna '{meta_r['label']}' para tipo {novo_tp_r} (unidade: '{nova_un_r.strip()}')")
                     st.session_state["_ed_painel_col_aberto"] = False
                     st.session_state["_ed_draft"] = None
                     st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                     st.session_state["bridge_seq"] += 1
+                    st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+                    _auto_sincronizar_projeto_nuvem_se_ativo()
                     st.toast("Tipo/unidade atualizados!", icon="🔧")
                     st.rerun(scope="app")
 
+        tem_filtro_ou_ord = bool(filtros_dif_escolhidos or filtros_escolhidos or (busca_txt and busca_txt.strip()) or col_ord_norm)
+        view_sig = hashlib.md5(
+            json.dumps(
+                {
+                    "fd": filtros_dif_escolhidos,
+                    "fc": filtros_escolhidos,
+                    "b": busca_txt.strip() if busca_txt else "",
+                    "oc": col_ord_norm,
+                    "od": dir_ord_sel,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            ).encode("utf-8")
+        ).hexdigest()[:10]
+        if view_sig != draft_at.get("last_view_sig"):
+            draft_at["pinned_rids"] = set()
+            draft_at["last_view_sig"] = view_sig
+        draft_at["last_tem_filtro"] = tem_filtro_ou_ord
+
+        rids_filtrados = list(df_filtrado["_cg_rid"].tolist()) if "_cg_rid" in df_filtrado.columns else []
+        mapa_master_ed = {r["_cg_rid"]: r for r in dados_ed_master if r.get("_cg_rid") is not None}
+        dados_visiveis_ed = [mapa_master_ed[rid] for rid in rids_filtrados if rid in mapa_master_ed]
+        rids_vis_set = set(rids_filtrados)
+        for rid_pin in draft_at.get("pinned_rids") or set():
+            if rid_pin in mapa_master_ed and rid_pin not in rids_vis_set:
+                dados_visiveis_ed.append(mapa_master_ed[rid_pin])
+
+        view_token = f"{ed_token}|{view_sig}"
+        draft_at.setdefault("views_rids", {})[view_token] = [r["_cg_rid"] for r in dados_visiveis_ed if r.get("_cg_rid") is not None]
+
         if _cg_table_editor_comp is not None:
             res_ed = _cg_table_editor_comp(
-                session_token=ed_token,
+                session_token=view_token,
                 colunas=colunas_ed,
-                dados=dados_ed,
+                dados=dados_visiveis_ed,
                 dirty_inicial=dirty_ed,
                 key="cg_table_editor_main",
             )
-            if isinstance(res_ed, dict) and res_ed.get("session_token") == ed_token:
-                st.session_state["_ed_draft"] = {
-                    "token": ed_token,
-                    "dirty": bool(res_ed.get("dirty")),
-                    "colunas": res_ed.get("colunas") if isinstance(res_ed.get("colunas"), list) else colunas_ed,
-                    "dados": res_ed.get("dados") if isinstance(res_ed.get("dados"), list) else dados_ed,
-                }
+            if isinstance(res_ed, dict) and res_ed.get("session_token") == view_token:
+                _reconciliar_edicao_tabela(draft_at, res_ed, ed_token, tem_filtro_ou_ord)
                 act = res_ed.get("action")
                 if isinstance(act, dict) and act.get("seq") and act.get("seq") != st.session_state.get("_last_table_action_seq"):
                     st.session_state["_last_table_action_seq"] = act["seq"]
@@ -2662,17 +2962,8 @@ def renderizar_secao_tabela_e_kpis() -> None:
 
         if st.button("✅ Salvar Edições da Tabela", type="primary", key="btn_salvar_ed_tabela_direta"):
             salvar_snapshot_undo("Antes de editar células/nomes das colunas da tabela")
-            draft_fin = st.session_state.get("_ed_draft")
-            cols_fin = (
-                draft_fin["colunas"]
-                if (isinstance(draft_fin, dict) and draft_fin.get("token") == ed_token and isinstance(draft_fin.get("colunas"), list))
-                else colunas_ed
-            )
-            regs_fin = (
-                draft_fin["dados"]
-                if (isinstance(draft_fin, dict) and draft_fin.get("token") == ed_token and isinstance(draft_fin.get("dados"), list))
-                else dados_ed
-            )
+            cols_fin = draft_at["colunas"]
+            regs_fin = _limpar_rid_linhas(draft_at["dados_master"])
             ordem_ant = [c["key"] for c in est["colunas"]]
             ordem_nova = [c.get("key") for c in cols_fin]
             ant_labels = {c["key"]: c["label"] for c in est["colunas"]}
@@ -2704,17 +2995,18 @@ def renderizar_secao_tabela_e_kpis() -> None:
                 registrar_changelog(f"Reordenou as colunas da tabela: {', '.join(nomes_ord)}")
             registrar_changelog(f"Editou diretamente os dados/linhas da tabela (agora com {len(regs_fin)} registros)")
             st.session_state["bridge_seq"] += 1
+            st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
+            _auto_sincronizar_projeto_nuvem_se_ativo()
             st.toast("Edições salvas na tabela!", icon="✅")
             st.rerun(scope="app")
     else:
-        # Barra de rolagem horizontal superior sincronizada sempre imediatamente acima da tabela
         renderizar_barra_rolagem_topo_tabela()
         st.dataframe(
-            df_filtrado,
+            df_para_cache,
             column_config=column_cfg,
             use_container_width=True,
             hide_index=True,
-            height=min(520, max(220, 48 + len(df_filtrado) * 35)),
+            height=min(520, max(220, 48 + len(df_para_cache) * 35)),
         )
 
     with st.expander("⬇️ Exportar Dados (Tabela Filtrada & Backup Completo)"):
@@ -2723,7 +3015,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         with e1:
             st.download_button(
                 "📄 Baixar CSV",
-                data=gerar_bytes_csv(df_filtrado),
+                data=gerar_bytes_csv(df_para_cache),
                 file_name=f"{nome_arq}.csv",
                 mime="text/csv",
                 use_container_width=True,
@@ -2731,7 +3023,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
         with e2:
             st.download_button(
                 "📊 Baixar Excel (.xlsx)",
-                data=gerar_bytes_excel(df_filtrado),
+                data=gerar_bytes_excel(df_para_cache),
                 file_name=f"{nome_arq}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True,
@@ -3194,7 +3486,7 @@ def renderizar_app_principal() -> None:
                 "Nome para salvar",
                 value=(est_at or {}).get("titulo") or "",
                 placeholder="Ex: Ranking PIB Global 2025",
-                key="inp_nome_salvar_nuvem",
+                key=f"inp_nome_salvar_nuvem_{st.session_state.get('bridge_seq', 1)}",
             )
             if p_c2.button("💾 Salvar / Atualizar", type="primary", use_container_width=True, disabled=not bool(est_at)):
                 ok, msg = salvar_projeto_supabase(nome_save, criar_novo=False)
