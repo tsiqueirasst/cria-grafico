@@ -1,4 +1,2478 @@
-import streamlit as st
+import hashlib
+import io
+import json
+import re
+import time
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
 
-st.title("Meu Novo Projeto 🚀")
-st.write("Conexão entre GitHub e Streamlit funcionando!")
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+import streamlit.components.v1 as components
+from plotly.subplots import make_subplots
+
+try:
+    from supabase import ClientOptions, create_client
+    SUPABASE_DISPONIVEL = True
+except Exception:
+    SUPABASE_DISPONIVEL = False
+    ClientOptions = None
+    create_client = None
+
+
+# ==============================================================================
+# 1. CONFIGURAÇÃO DA PÁGINA & CSS RESPONSIVO (PC + SMARTPHONE)
+# ==============================================================================
+st.set_page_config(
+    page_title="Estúdio de Gráficos IA",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+CSS_GLOBAL = """
+<style>
+    .block-container {
+        padding-top: 1.2rem;
+        padding-bottom: 2.5rem;
+        max-width: 1440px;
+    }
+    .cg-header-card {
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.92));
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-radius: 14px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .cg-kpi-card {
+        background: rgba(17, 24, 39, 0.88);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 12px;
+        padding: 12px 14px;
+        text-align: left;
+    }
+    .cg-kpi-label {
+        font-size: 0.78rem;
+        color: #94A3B8;
+        margin-bottom: 4px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+    }
+    .cg-kpi-val {
+        font-size: 1.35rem;
+        font-weight: 800;
+        color: #F8FAFC;
+        line-height: 1.2;
+        word-break: break-word;
+    }
+    .cg-badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 700;
+        background: rgba(56, 189, 248, 0.16);
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        color: #7DD3FC;
+    }
+    .cg-sso-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        width: 100%;
+        padding: 11px 16px;
+        border-radius: 10px;
+        background: #F8FAFC;
+        color: #0F172A !important;
+        font-weight: 700;
+        font-size: 0.96rem;
+        text-decoration: none !important;
+        border: 1px solid #CBD5E1;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+        transition: transform 0.12s ease, background 0.12s ease;
+    }
+    .cg-sso-btn:hover {
+        background: #E2E8F0;
+        transform: translateY(-1px);
+    }
+    @media (max-width: 768px) {
+        .block-container {
+            padding-left: 0.75rem !important;
+            padding-right: 0.75rem !important;
+            padding-top: 0.75rem !important;
+        }
+        .cg-header-card {
+            padding: 12px 14px;
+        }
+        .cg-kpi-val {
+            font-size: 1.1rem;
+        }
+        div[data-testid="stHorizontalBlock"] {
+            gap: 0.55rem !important;
+        }
+        .stButton > button, .stDownloadButton > button {
+            width: 100%;
+            min-height: 42px;
+        }
+    }
+</style>
+"""
+st.markdown(CSS_GLOBAL, unsafe_allow_html=True)
+
+
+# ==============================================================================
+# 2. SUPABASE CLIENT, PKCE STORE E AUTENTICAÇÃO (E-MAIL + GOOGLE SSO)
+# ==============================================================================
+class MemoriaAuthStorage:
+    """Armazenamento em memória compatível com GoTrue/Supabase Auth."""
+
+    def __init__(self, dados_iniciais: Optional[Dict[str, str]] = None) -> None:
+        self.data: Dict[str, str] = dict(dados_iniciais or {})
+
+    def get_item(self, key: str) -> Optional[str]:
+        return self.data.get(key)
+
+    def set_item(self, key: str, value: str) -> None:
+        self.data[key] = value
+
+    def remove_item(self, key: str) -> None:
+        self.data.pop(key, None)
+
+
+@st.cache_resource
+def obter_infra_supabase() -> Dict[str, Any]:
+    """Mantém configuração e store PKCE em cache de recurso sem vazar sessões."""
+    return {
+        "pkce_store": {},  # sid -> (storage_dict, timestamp)
+        "config_cache": None,
+    }
+
+
+def ler_secrets_supabase() -> Tuple[Optional[str], Optional[str], str]:
+    url = None
+    key = None
+    redirect_url = "https://cria-graficos.streamlit.app"
+    try:
+        if "supabase" in st.secrets:
+            url = st.secrets["supabase"].get("url")
+            key = st.secrets["supabase"].get("key")
+        else:
+            url = st.secrets.get("SUPABASE_URL")
+            key = st.secrets.get("SUPABASE_KEY")
+        if "app" in st.secrets and st.secrets["app"].get("redirect_url"):
+            redirect_url = str(st.secrets["app"]["redirect_url"]).strip().rstrip("/")
+    except Exception:
+        pass
+    if url:
+        url = str(url).strip().rstrip("/")
+    if key:
+        key = str(key).strip()
+    return url, key, redirect_url
+
+
+def criar_cliente_supabase_sessao(
+    url: str,
+    key: str,
+    storage_dict: Optional[Dict[str, str]] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+) -> Any:
+    if not SUPABASE_DISPONIVEL or not url or not key:
+        return None
+    mem_storage = MemoriaAuthStorage(storage_dict)
+    opts = ClientOptions(
+        flow_type="pkce",
+        auto_refresh_token=True,
+        persist_session=True,
+        storage=mem_storage,
+    )
+    client = create_client(url, key, options=opts)
+    if access_token and refresh_token:
+        try:
+            client.auth.set_session(access_token, refresh_token)
+        except Exception:
+            pass
+    if access_token:
+        try:
+            client.postgrest.auth(access_token)
+        except Exception:
+            pass
+    return client
+
+
+def limpar_pkce_expirado(pkce_store: Dict[str, Any]) -> None:
+    agora = time.time()
+    expirados = [k for k, v in pkce_store.items() if agora - v[1] > 900]
+    for k in expirados:
+        pkce_store.pop(k, None)
+
+
+def obter_cliente_autenticado() -> Optional[Any]:
+    url, key, _ = ler_secrets_supabase()
+    if not url or not key or not SUPABASE_DISPONIVEL:
+        return None
+    auth_info = st.session_state.get("auth_user")
+    if not auth_info or auth_info.get("modo_local"):
+        return None
+
+    client = st.session_state.get("_sb_session_client")
+    access_token = auth_info.get("access_token")
+    refresh_token = auth_info.get("refresh_token")
+
+    if client is None:
+        client = criar_cliente_supabase_sessao(
+            url, key, access_token=access_token, refresh_token=refresh_token
+        )
+        st.session_state["_sb_session_client"] = client
+    elif access_token:
+        try:
+            client.postgrest.auth(access_token)
+        except Exception:
+            pass
+    return client
+
+
+def processar_retorno_oauth() -> None:
+    """Trata o retorno ?code=...&sid=... do Google SSO via PKCE."""
+    url, key, _ = ler_secrets_supabase()
+    if not url or not key or not SUPABASE_DISPONIVEL:
+        return
+
+    qp = st.query_params
+    erro_oauth = qp.get("error_description") or qp.get("error")
+    if erro_oauth:
+        st.session_state["auth_flash_error"] = f"Falha no login Google: {erro_oauth}"
+        st.query_params.clear()
+        return
+
+    code = qp.get("code")
+    if not code or st.session_state.get("auth_user"):
+        return
+
+    sid = qp.get("sid")
+    infra = obter_infra_supabase()
+    pkce_store = infra["pkce_store"]
+    limpar_pkce_expirado(pkce_store)
+
+    storage_salvo = {}
+    if sid and sid in pkce_store:
+        storage_salvo = pkce_store.pop(sid)[0]
+
+    try:
+        client = criar_cliente_supabase_sessao(url, key, storage_dict=storage_salvo)
+        code_verifier = None
+        for k_s, v_s in storage_salvo.items():
+            if "code-verifier" in k_s:
+                code_verifier = v_s
+                break
+
+        payload_troca: Dict[str, Any] = {"auth_code": str(code)}
+        if code_verifier:
+            payload_troca["code_verifier"] = code_verifier
+
+        resp = client.auth.exchange_code_for_session(payload_troca)
+        sess = getattr(resp, "session", None)
+        usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
+
+        if sess and usr:
+            st.session_state["auth_user"] = {
+                "id": str(usr.id),
+                "email": str(usr.email or "Usuário Google"),
+                "access_token": sess.access_token,
+                "refresh_token": sess.refresh_token,
+                "modo_local": False,
+            }
+            st.session_state["_sb_session_client"] = client
+            st.session_state["projetos_carregados_flag"] = False
+            st.query_params.clear()
+            st.rerun()
+        else:
+            st.session_state["auth_flash_error"] = "Não foi possível concluir a sessão OAuth com o Google."
+            st.query_params.clear()
+    except Exception as exc:
+        st.session_state["auth_flash_error"] = f"Erro ao validar retorno do Google SSO: {exc}"
+        st.query_params.clear()
+
+
+def gerar_url_google_sso(url: str, key: str, redirect_url: str) -> Optional[str]:
+    try:
+        infra = obter_infra_supabase()
+        pkce_store = infra["pkce_store"]
+        limpar_pkce_expirado(pkce_store)
+
+        sid = uuid.uuid4().hex[:16]
+        mem = MemoriaAuthStorage()
+        opts = ClientOptions(
+            flow_type="pkce",
+            auto_refresh_token=False,
+            persist_session=True,
+            storage=mem,
+        )
+        client = create_client(url, key, options=opts)
+        resp = client.auth.sign_in_with_oauth(
+            {
+                "provider": "google",
+                "options": {
+                    "redirect_to": f"{redirect_url}?sid={sid}",
+                    "query_params": {"prompt": "select_account"},
+                },
+            }
+        )
+        oauth_url = getattr(resp, "url", None)
+        if oauth_url:
+            pkce_store[sid] = (dict(mem.data), time.time())
+            return oauth_url
+    except Exception:
+        return None
+    return None
+
+
+def fazer_logout() -> None:
+    client = st.session_state.get("_sb_session_client")
+    if client:
+        try:
+            client.auth.sign_out()
+        except Exception:
+            pass
+    for k in [
+        "auth_user",
+        "_sb_session_client",
+        "lista_projetos",
+        "projetos_carregados_flag",
+        "projeto_atual_id",
+        "oauth_google_url_cache",
+    ]:
+        st.session_state.pop(k, None)
+    st.rerun()
+
+
+# ==============================================================================
+# 3. PERSISTÊNCIA EM BANCO DE DADOS (ISOLADA POR USUÁRIO / RLS)
+# ==============================================================================
+def carregar_lista_projetos_usuario(forcar: bool = False) -> List[Dict[str, Any]]:
+    if not forcar and st.session_state.get("projetos_carregados_flag"):
+        return st.session_state.get("lista_projetos", [])
+
+    client = obter_cliente_autenticado()
+    auth_user = st.session_state.get("auth_user") or {}
+    if not client or auth_user.get("modo_local"):
+        st.session_state["lista_projetos"] = []
+        st.session_state["projetos_carregados_flag"] = True
+        return []
+
+    try:
+        res = (
+            client.table("estudios_salvos")
+            .select("id, titulo, data_referencia, updated_at, created_at")
+            .eq("user_id", auth_user["id"])
+            .order("updated_at", desc=True)
+            .execute()
+        )
+        lista = res.data or []
+        st.session_state["lista_projetos"] = lista
+        st.session_state["projetos_carregados_flag"] = True
+        return lista
+    except Exception as exc:
+        st.toast(f"Erro ao listar projetos: {exc}", icon="⚠️")
+        return st.session_state.get("lista_projetos", [])
+
+
+def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: bool = False) -> Tuple[bool, str]:
+    client = obter_cliente_autenticado()
+    auth_user = st.session_state.get("auth_user") or {}
+    if not client or auth_user.get("modo_local"):
+        return False, "Conecte-se com uma conta Supabase configurada para salvar na nuvem."
+
+    est = st.session_state.get("estudio_atual")
+    if not est or not est.get("dados"):
+        return False, "Não há dados carregados para salvar."
+
+    titulo_final = (titulo_custom or est.get("titulo") or "Estúdio sem título").strip()
+    est["titulo"] = titulo_final
+
+    payload = {
+        "user_id": auth_user["id"],
+        "titulo": titulo_final,
+        "resumo_contexto": str(est.get("resumo_contexto") or ""),
+        "data_referencia": str(est.get("data_referencia") or ""),
+        "fontes": est.get("fontes") or [],
+        "colunas": est.get("colunas") or [],
+        "dados": est.get("dados") or [],
+        "sugestoes": est.get("sugestoes") or {},
+        "config_grafico": st.session_state.get("config_grafico") or {},
+    }
+
+    proj_id = None if criar_novo else st.session_state.get("projeto_atual_id")
+    try:
+        if proj_id:
+            res = (
+                client.table("estudios_salvos")
+                .update(payload)
+                .eq("id", proj_id)
+                .eq("user_id", auth_user["id"])
+                .execute()
+            )
+            if res.data:
+                carregar_lista_projetos_usuario(forcar=True)
+                return True, f"Projeto '{titulo_final}' atualizado na nuvem!"
+        res = client.table("estudios_salvos").insert(payload).execute()
+        if res.data:
+            st.session_state["projeto_atual_id"] = res.data[0]["id"]
+            carregar_lista_projetos_usuario(forcar=True)
+            return True, f"Projeto '{titulo_final}' salvo na sua conta!"
+        return False, "Resposta vazia do Supabase ao salvar."
+    except Exception as exc:
+        return False, f"Erro ao salvar no Supabase: {exc}"
+
+
+def carregar_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
+    client = obter_cliente_autenticado()
+    auth_user = st.session_state.get("auth_user") or {}
+    if not client or auth_user.get("modo_local"):
+        return False, "Conta Supabase não conectada."
+    try:
+        res = (
+            client.table("estudios_salvos")
+            .select("*")
+            .eq("id", proj_id)
+            .eq("user_id", auth_user["id"])
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return False, "Projeto não encontrado."
+        reg = res.data[0]
+        salvar_snapshot_undo("Antes de carregar projeto salvo")
+        aplicar_estrutura_estudio(
+            {
+                "titulo": reg.get("titulo", "Projeto Carregado"),
+                "resumo_contexto": reg.get("resumo_contexto", ""),
+                "data_referencia": reg.get("data_referencia", ""),
+                "fontes": reg.get("fontes", []),
+                "colunas": reg.get("colunas", []),
+                "dados": reg.get("dados", []),
+                "sugestoes": reg.get("sugestoes", {}),
+            },
+            config_grafico_override=reg.get("config_grafico") or None,
+            limpar_changelog=True,
+            incrementar_seq=True,
+        )
+        st.session_state["projeto_atual_id"] = reg["id"]
+        return True, f"Projeto '{reg.get('titulo')}' carregado!"
+    except Exception as exc:
+        return False, f"Erro ao carregar: {exc}"
+
+
+def renomear_projeto_supabase(proj_id: str, novo_titulo: str) -> Tuple[bool, str]:
+    client = obter_cliente_autenticado()
+    auth_user = st.session_state.get("auth_user") or {}
+    if not client or not novo_titulo.strip():
+        return False, "Título inválido."
+    try:
+        client.table("estudios_salvos").update({"titulo": novo_titulo.strip()}).eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+        if st.session_state.get("projeto_atual_id") == proj_id and st.session_state.get("estudio_atual"):
+            st.session_state["estudio_atual"]["titulo"] = novo_titulo.strip()
+        carregar_lista_projetos_usuario(forcar=True)
+        return True, "Projeto renomeado!"
+    except Exception as exc:
+        return False, f"Erro ao renomear: {exc}"
+
+
+def excluir_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
+    client = obter_cliente_autenticado()
+    auth_user = st.session_state.get("auth_user") or {}
+    if not client:
+        return False, "Conta Supabase não conectada."
+    try:
+        client.table("estudios_salvos").delete().eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+        if st.session_state.get("projeto_atual_id") == proj_id:
+            st.session_state["projeto_atual_id"] = None
+        carregar_lista_projetos_usuario(forcar=True)
+        return True, "Projeto excluído."
+    except Exception as exc:
+        return False, f"Erro ao excluir: {exc}"
+
+
+# ==============================================================================
+# 4. AUTO-REPARO DE JSON, NORMALIZAÇÃO DE SCHEMA E HISTÓRICO (UNDO / CHANGELOG)
+# ==============================================================================
+def _remover_comentarios_fora_strings(texto: str) -> str:
+    out = []
+    i = 0
+    n = len(texto)
+    em_str = False
+    escapado = False
+    while i < n:
+        ch = texto[i]
+        if em_str:
+            out.append(ch)
+            if escapado:
+                escapado = False
+            elif ch == "\\":
+                escapado = True
+            elif ch == '"':
+                em_str = False
+            i += 1
+        else:
+            if ch == '"':
+                em_str = True
+                out.append(ch)
+                i += 1
+            elif ch == "/" and i + 1 < n and texto[i + 1] == "/":
+                i += 2
+                while i < n and texto[i] != "\n":
+                    i += 1
+            elif ch == "/" and i + 1 < n and texto[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (texto[i] == "*" and texto[i + 1] == "/"):
+                    i += 1
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _fechar_json_truncado(texto: str) -> str:
+    pilha: List[str] = []
+    em_str = False
+    escapado = False
+    for ch in texto:
+        if em_str:
+            if escapado:
+                escapado = False
+            elif ch == "\\":
+                escapado = True
+            elif ch == '"':
+                em_str = False
+        else:
+            if ch == '"':
+                em_str = True
+            elif ch == "{":
+                pilha.append("}")
+            elif ch == "[":
+                pilha.append("]")
+            elif ch in ("}", "]") and pilha and pilha[-1] == ch:
+                pilha.pop()
+    res = texto.rstrip()
+    if em_str:
+        res += '"'
+    res = re.sub(r",\s*$", "", res)
+    if pilha:
+        res += "".join(reversed(pilha))
+    return res
+
+
+def reparar_e_parsear_json(texto_bruto: str) -> Tuple[Optional[Any], Optional[str]]:
+    if not texto_bruto or not isinstance(texto_bruto, str):
+        return None, "Texto vazio."
+
+    txt = texto_bruto.strip()
+    m_fence = re.search(r"```(?:json)?\s*([\s\S]*?)(?:```|$)", txt, re.IGNORECASE)
+    if m_fence and ("{" in m_fence.group(1) or "[" in m_fence.group(1)):
+        txt = m_fence.group(1).strip()
+
+    idx_obj = txt.find("{")
+    idx_arr = txt.find("[")
+    if idx_obj == -1 and idx_arr == -1:
+        return None, "Nenhum bloco JSON ({...} ou [...]) encontrado."
+    if idx_obj != -1 and (idx_arr == -1 or idx_obj < idx_arr):
+        txt = txt[idx_obj:]
+        ultimo_fecha = txt.rfind("}")
+    else:
+        txt = txt[idx_arr:]
+        ultimo_fecha = txt.rfind("]")
+
+    if ultimo_fecha > 0:
+        cand_cortado = txt[: ultimo_fecha + 1]
+    else:
+        cand_cortado = txt
+
+    for tentativa_txt in (cand_cortado, txt):
+        limpo = _remover_comentarios_fora_strings(tentativa_txt)
+        limpo = re.sub(r"\b(?:NaN|-?Infinity|undefined)\b", "null", limpo)
+        limpo = re.sub(r",(\s*[}\]])", r"\1", limpo)
+        try:
+            return json.loads(limpo), None
+        except json.JSONDecodeError:
+            reparado = _fechar_json_truncado(limpo)
+            reparado = re.sub(r",(\s*[}\]])", r"\1", reparado)
+            try:
+                return json.loads(reparado), None
+            except json.JSONDecodeError:
+                pass
+
+    return None, "Não foi possível reparar o JSON automaticamente. Verifique a estrutura retornada pela IA."
+
+
+def _inferir_tipo_coluna(valores: List[Any]) -> str:
+    nao_nulos = [v for v in valores if v is not None and str(v).strip() != ""]
+    if not nao_nulos:
+        return "text"
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in nao_nulos):
+        return "number"
+    qtd_num = 0
+    for v in nao_nulos:
+        try:
+            float(str(v).replace(",", "."))
+            qtd_num += 1
+        except Exception:
+            pass
+    if qtd_num == len(nao_nulos):
+        return "number"
+    return "text"
+
+
+def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
+    """Aceita o schema completo ou uma lista simples de objetos e normaliza."""
+    if isinstance(obj, list):
+        dados = [r for r in obj if isinstance(r, dict)]
+        chaves = []
+        for r in dados:
+            for k in r.keys():
+                if k not in chaves:
+                    chaves.append(k)
+        colunas = []
+        for k in chaves:
+            vals = [r.get(k) for r in dados]
+            colunas.append(
+                {
+                    "key": k,
+                    "label": k.replace("_", " ").title(),
+                    "type": _inferir_tipo_coluna(vals),
+                    "unidade": "",
+                    "direcao_ideal": "maior",
+                }
+            )
+        return {
+            "titulo": "Estúdio de Dados Personalizado",
+            "resumo_contexto": "Dados importados para análise interativa.",
+            "data_referencia": datetime.now().strftime("%Y-%m-%d"),
+            "fontes": [],
+            "colunas": colunas,
+            "dados": dados,
+            "sugestoes": {},
+        }
+
+    if not isinstance(obj, dict):
+        raise ValueError("O JSON deve ser um objeto ou uma lista de registros.")
+
+    dados_raw = obj.get("dados")
+    if dados_raw is None and isinstance(obj.get("data"), list):
+        dados_raw = obj.get("data")
+    if not isinstance(dados_raw, list):
+        dados_raw = []
+    dados = [dict(r) for r in dados_raw if isinstance(r, dict)]
+
+    colunas_raw = obj.get("colunas")
+    colunas: List[Dict[str, Any]] = []
+    chaves_vistas = set()
+
+    if isinstance(colunas_raw, list) and colunas_raw:
+        for c in colunas_raw:
+            if isinstance(c, dict) and c.get("key"):
+                k = str(c["key"]).strip()
+                if k in chaves_vistas:
+                    continue
+                chaves_vistas.add(k)
+                tipo = str(c.get("type") or "text").lower()
+                if tipo not in ("text", "number", "currency", "percent", "date"):
+                    tipo = "text"
+                colunas.append(
+                    {
+                        "key": k,
+                        "label": str(c.get("label") or k),
+                        "type": tipo,
+                        "unidade": str(c.get("unidade") or ""),
+                        "direcao_ideal": str(c.get("direcao_ideal") or "neutro"),
+                    }
+                )
+
+    for r in dados:
+        for k in r.keys():
+            if k not in chaves_vistas:
+                chaves_vistas.add(k)
+                vals = [row.get(k) for row in dados]
+                colunas.append(
+                    {
+                        "key": k,
+                        "label": str(k).replace("_", " ").title(),
+                        "type": _inferir_tipo_coluna(vals),
+                        "unidade": "",
+                        "direcao_ideal": "neutro",
+                    }
+                )
+
+    # Garantir que colunas numéricas tenham números reais ou None
+    for c in colunas:
+        k = c["key"]
+        if c["type"] in ("number", "currency", "percent"):
+            for r in dados:
+                v = r.get(k)
+                if v is None or v == "":
+                    r[k] = None
+                elif isinstance(v, (int, float)) and not isinstance(v, bool):
+                    if np.isnan(v) or np.isinf(v):
+                        r[k] = None
+                else:
+                    s = str(v).strip().replace("%", "").replace("R$", "").replace("$", "").replace(" ", "")
+                    if "," in s and "." in s:
+                        if s.rfind(",") > s.rfind("."):
+                            s = s.replace(".", "").replace(",", ".")
+                        else:
+                            s = s.replace(",", "")
+                    elif "," in s:
+                        s = s.replace(",", ".")
+                    try:
+                        r[k] = float(s)
+                    except Exception:
+                        r[k] = None
+
+    fontes = obj.get("fontes")
+    if isinstance(fontes, str):
+        fontes = [fontes]
+    elif not isinstance(fontes, list):
+        fontes = []
+
+    sugestoes = obj.get("sugestoes")
+    if not isinstance(sugestoes, dict):
+        sugestoes = {}
+
+    return {
+        "titulo": str(obj.get("titulo") or "Estúdio de Dados IA"),
+        "resumo_contexto": str(obj.get("resumo_contexto") or ""),
+        "data_referencia": str(obj.get("data_referencia") or ""),
+        "fontes": [str(f) for f in fontes if f],
+        "colunas": colunas,
+        "dados": dados,
+        "sugestoes": sugestoes,
+    }
+
+
+def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
+    colunas = estudio.get("colunas") or []
+    dados = estudio.get("dados") or []
+    sug = (estudio.get("sugestoes") or {}).get("grafico_padrao") or {}
+
+    keys_todas = [c["key"] for c in colunas]
+    keys_texto = [c["key"] for c in colunas if c["type"] in ("text", "date")]
+    keys_num = [c["key"] for c in colunas if c["type"] in ("number", "currency", "percent")]
+
+    eixo_x = sug.get("eixo_x") if sug.get("eixo_x") in keys_todas else (keys_texto[0] if keys_texto else (keys_todas[0] if keys_todas else ""))
+
+    paleta = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA", "#FB7185", "#2DD4BF"]
+    series_validas = []
+    for idx, s in enumerate(sug.get("series") or []):
+        if isinstance(s, dict) and s.get("coluna") in keys_todas:
+            series_validas.append(
+                {
+                    "coluna": s["coluna"],
+                    "tipo": s.get("tipo") or "Barras Verticais",
+                    "eixo_y": s.get("eixo_y") if s.get("eixo_y") in ("Esquerdo", "Direito") else "Esquerdo",
+                    "cor": s.get("cor") or paleta[idx % len(paleta)],
+                }
+            )
+
+    if not series_validas and keys_num:
+        for idx, k in enumerate(keys_num[:2]):
+            series_validas.append(
+                {
+                    "coluna": k,
+                    "tipo": "Barras Verticais" if idx == 0 else "Linhas",
+                    "eixo_y": "Esquerdo",
+                    "cor": paleta[idx % len(paleta)],
+                }
+            )
+    elif not series_validas and keys_todas:
+        series_validas.append(
+            {
+                "coluna": keys_todas[-1],
+                "tipo": "Barras Verticais",
+                "eixo_y": "Esquerdo",
+                "cor": paleta[0],
+            }
+        )
+
+    top_n_sug = sug.get("top_n")
+    try:
+        top_n = int(top_n_sug) if top_n_sug else (20 if len(dados) > 30 else 0)
+    except Exception:
+        top_n = 20 if len(dados) > 30 else 0
+
+    return {
+        "titulo_grafico": sug.get("titulo_grafico") or estudio.get("titulo") or "Visualização Analítica",
+        "eixo_x": eixo_x,
+        "series": series_validas,
+        "escala": sug.get("escala") or "Bruto",
+        "agregacao": sug.get("agregacao") or "Nenhum (bruto)",
+        "top_n": max(0, top_n),
+        "mostrar_rotulos": False,
+        "mostrar_media": False,
+        "conectar_lacunas": True,
+        "range_slider": False,
+        "modo_rolagem_celular": False,
+        "altura": 480,
+        "filtro_categorias": [],
+    }
+
+
+def inicializar_estado() -> None:
+    defaults = {
+        "estudio_atual": None,
+        "config_grafico": {},
+        "changelog_usuario": [],
+        "historico_versoes": [],
+        "bridge_seq": 1,
+        "modo_edicao_tabela": False,
+        "filtros_ativos_resumo": {},
+        "ordenacao_atual": {"coluna": "", "direcao": "desc"},
+        "projeto_atual_id": None,
+        "lista_projetos": [],
+        "projetos_carregados_flag": False,
+        "ultimo_pedido_ia": "",
+        "ultimo_tema_ia": "",
+    }
+    for k, v in defaults.items():
+        if k not in st.session_state:
+            st.session_state[k] = v
+
+
+def registrar_changelog(acao: str) -> None:
+    log = st.session_state.get("changelog_usuario", [])
+    if not log or log[-1] != acao:
+        log.append(acao)
+    st.session_state["changelog_usuario"] = log[-30:]
+
+
+def salvar_snapshot_undo(descricao: str = "") -> None:
+    est = st.session_state.get("estudio_atual")
+    if not est:
+        return
+    hist = st.session_state.get("historico_versoes", [])
+    snap = {
+        "desc": descricao or "Alteração",
+        "estudio": json.loads(json.dumps(est)),
+        "config_grafico": json.loads(json.dumps(st.session_state.get("config_grafico") or {})),
+        "changelog": list(st.session_state.get("changelog_usuario") or []),
+    }
+    hist.append(snap)
+    st.session_state["historico_versoes"] = hist[-10:]
+
+
+def desfazer_ultima_acao() -> bool:
+    hist = st.session_state.get("historico_versoes", [])
+    if not hist:
+        return False
+    snap = hist.pop()
+    st.session_state["historico_versoes"] = hist
+    st.session_state["estudio_atual"] = snap["estudio"]
+    st.session_state["config_grafico"] = snap["config_grafico"]
+    st.session_state["changelog_usuario"] = snap["changelog"]
+    st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+    return True
+
+
+def aplicar_estrutura_estudio(
+    estudio_norm: Dict[str, Any],
+    config_grafico_override: Optional[Dict[str, Any]] = None,
+    limpar_changelog: bool = True,
+    incrementar_seq: bool = True,
+) -> None:
+    st.session_state["estudio_atual"] = estudio_norm
+    if config_grafico_override:
+        st.session_state["config_grafico"] = config_grafico_override
+    else:
+        st.session_state["config_grafico"] = gerar_config_grafico_padrao(estudio_norm)
+
+    ord_sug = (estudio_norm.get("sugestoes") or {}).get("ordenacao_padrao") or {}
+    cols_keys = [c["key"] for c in estudio_norm.get("colunas") or []]
+    col_ord = ord_sug.get("coluna") if ord_sug.get("coluna") in cols_keys else ""
+    dir_ord = "asc" if str(ord_sug.get("direcao", "")).lower() == "asc" else "desc"
+    st.session_state["ordenacao_atual"] = {"coluna": col_ord, "direcao": dir_ord}
+
+    if limpar_changelog:
+        st.session_state["changelog_usuario"] = []
+    if incrementar_seq:
+        st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
+
+
+def limpar_referencias_quebradas() -> None:
+    est = st.session_state.get("estudio_atual")
+    if not est:
+        return
+    keys_validas = {c["key"] for c in est.get("colunas") or []}
+    cfg = st.session_state.get("config_grafico") or {}
+    if cfg.get("eixo_x") not in keys_validas:
+        cfg["eixo_x"] = next(iter(keys_validas), "")
+    series = [s for s in (cfg.get("series") or []) if s.get("coluna") in keys_validas]
+    if not series and keys_validas:
+        num_cols = [c["key"] for c in est["colunas"] if c["type"] in ("number", "currency", "percent")]
+        col_fallback = num_cols[0] if num_cols else next(iter(keys_validas))
+        series = [{"coluna": col_fallback, "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8"}]
+    cfg["series"] = series
+    st.session_state["config_grafico"] = cfg
+
+    ord_at = st.session_state.get("ordenacao_atual") or {}
+    if ord_at.get("coluna") and ord_at["coluna"] not in keys_validas:
+        st.session_state["ordenacao_atual"] = {"coluna": "", "direcao": "desc"}
+
+
+# ==============================================================================
+# 5. CONSTRUÇÃO DE PROMPTS E PONTE TAMPERMONKEY (COM ESTADO REAL + CHANGELOG)
+# ==============================================================================
+CONTRATO_SCHEMA_PROMPT = """
+REGRAS DE FORMATO OBRIGATÓRIAS:
+1. Retorne EXCLUSIVAMENTE um bloco JSON válido dentro de ```json ... ``` (sem texto explicativo fora do JSON).
+2. Não use comentários // ou /* */, não use NaN/Infinity (use null), não deixe vírgulas sobrando no fim.
+3. Siga exatamente este schema JSON:
+{
+  "titulo": "Título analítico claro do tema",
+  "resumo_contexto": "Resumo curto explicando o recorte e unidade dos dados",
+  "data_referencia": "Ex: 2025 / Dezembro 2026 / Dados mais recentes",
+  "fontes": ["Fonte oficial 1", "Fonte oficial 2"],
+  "colunas": [
+    {
+      "key": "identificador_snake_case",
+      "label": "Nome Legível da Coluna",
+      "type": "text | number | currency | percent | date",
+      "unidade": "Ex: R$, %, mi, hab, km² ou vazio",
+      "direcao_ideal": "maior | menor | neutro"
+    }
+  ],
+  "dados": [
+    { "identificador_snake_case": "valor", "indicador_1": 123.45 }
+  ],
+  "sugestoes": {
+    "ordenacao_padrao": { "coluna": "key_da_coluna", "direcao": "desc" },
+    "filtros_sugeridos": [
+      { "coluna": "key_da_coluna_categorica", "label": "Filtrar por ..." }
+    ],
+    "grafico_padrao": {
+      "titulo_grafico": "Título do Gráfico Principal",
+      "eixo_x": "key_coluna_x",
+      "series": [
+        { "coluna": "key_coluna_y", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8" }
+      ],
+      "escala": "Bruto | Eixo Duplo | Normalizado (0-100%)",
+      "top_n": 15
+    },
+    "visoes_alternativas": [
+      {
+        "nome": "Nome curto do preset alternativo",
+        "eixo_x": "key_coluna_x",
+        "series": [
+          { "coluna": "key_coluna_y", "tipo": "Linhas", "eixo_y": "Esquerdo", "cor": "#4ADE80" }
+        ],
+        "escala": "Bruto"
+      }
+    ]
+  }
+}
+Tipos aceitos para "tipo" da série: "Barras Verticais", "Barras Horizontais", "Linhas", "Área", "Dispersão", "Bolhas", "Pizza", "Rosca", "Radar", "Treemap", "Funil", "Boxplot", "Histograma", "Heatmap".
+""".strip()
+
+
+def montar_prompt_criacao(tema: str, qtd_itens: int = 15) -> str:
+    return (
+        f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
+        f"TEMA / OBJETIVO DO GRÁFICO: {tema.strip()}\n"
+        f"Quantidade sugerida de registros/linhas principais: cerca de {qtd_itens} registros bem representativos.\n\n"
+        f"{CONTRATO_SCHEMA_PROMPT}"
+    )
+
+
+def montar_prompt_alteracao(pedido: str) -> str:
+    est = st.session_state.get("estudio_atual") or {}
+    changelog = st.session_state.get("changelog_usuario") or []
+    cfg_graf = st.session_state.get("config_grafico") or {}
+    ord_at = st.session_state.get("ordenacao_atual") or {}
+    filtros_at = st.session_state.get("filtros_ativos_resumo") or {}
+
+    estado_real = {
+        "titulo": est.get("titulo"),
+        "resumo_contexto": est.get("resumo_contexto"),
+        "data_referencia": est.get("data_referencia"),
+        "fontes": est.get("fontes"),
+        "colunas": est.get("colunas"),
+        "dados": est.get("dados"),
+        "estado_interface": {
+            "ordenacao": ord_at,
+            "filtros_ativos": filtros_at,
+            "config_grafico_atual": cfg_graf,
+        },
+    }
+
+    changelog_txt = (
+        "\n".join(f"- {item}" for item in changelog)
+        if changelog
+        else "- Nenhuma alteração manual registrada desde a última resposta."
+    )
+
+    return (
+        "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
+        "ATENÇÃO — REGRA ABSOLUTA DE SINCRONIZAÇÃO:\n"
+        "IGNORE versões antigas da tabela que possam aparecer acima neste chat. "
+        "O usuário editou o projeto diretamente no aplicativo. "
+        "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n\n"
+        f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
+        f"PEDIDO DO USUÁRIO AGORA:\n{pedido.strip()}\n\n"
+        f"ESTADO REAL ATUAL (JSON):\n```json\n{json.dumps(estado_real, ensure_ascii=False)}\n```\n\n"
+        f"{CONTRATO_SCHEMA_PROMPT}"
+    )
+
+
+def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resumo: str, qtd_estimada: int) -> None:
+    """Renderiza componente HTML leve com mg-estudio-pr-data e lnk-ai-mg-estudio."""
+    seq = st.session_state.get("bridge_seq", 1)
+    sig_hash = hashlib.md5(f"{seq}|{modo_envio}|{prompt_texto[:250]}|{len(prompt_texto)}".encode("utf-8")).hexdigest()[:12]
+
+    payload_bridge = {
+        "sig": sig_hash,
+        "load_seq": seq,
+        "modo_envio": modo_envio,  # "novo" ou "continuar"
+        "tema": tema_resumo[:80],
+        "paises_lote": max(1, int(qtd_estimada)),
+        "total_paises": max(1, int(qtd_estimada)),
+        "lote_atual": 1,
+        "total_lotes": 1,
+        "concluido": False,
+        "prompt": prompt_texto,
+    }
+    json_seguro = json.dumps(payload_bridge, ensure_ascii=False).replace("</", "<\\/")
+    url_ai = "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen#tm_estudio_auto=1"
+
+    label_btn = (
+        "🚀 Abrir Google AI Studio e Gerar Dados ↗"
+        if modo_envio == "novo"
+        else "🤖 Enviar Alteração para o AI Studio ↗"
+    )
+
+    html_comp = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8" />
+      <style>
+        body {{
+          margin: 0; padding: 0; background: transparent;
+          font-family: system-ui, -apple-system, sans-serif;
+        }}
+        .btn-ai {{
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          width: 100%;
+          box-sizing: border-box;
+          padding: 11px 16px;
+          border-radius: 10px;
+          background: linear-gradient(90deg, #0284C7, #2563EB);
+          color: #FFFFFF;
+          font-weight: 700;
+          font-size: 14px;
+          text-decoration: none;
+          border: 1px solid rgba(125, 211, 252, 0.55);
+          box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
+          cursor: pointer;
+          transition: filter 0.15s ease;
+        }}
+        .btn-ai:hover {{ filter: brightness(1.1); }}
+      </style>
+    </head>
+    <body>
+      <script id="mg-estudio-pr-data" type="application/json">{json_seguro}</script>
+      <a id="lnk-ai-mg-estudio" class="btn-ai" href="{url_ai}" target="_blank" rel="noopener noreferrer">{label_btn}</a>
+    </body>
+    </html>
+    """
+    components.html(html_comp, height=52)
+
+
+# ==============================================================================
+# 6. CACHE & EXPORTAÇÃO (CSV, XLSX, JSON)
+# ==============================================================================
+@st.cache_data(show_spinner=False, max_entries=16)
+def gerar_bytes_csv(df: pd.DataFrame) -> bytes:
+    return df.to_csv(index=False).encode("utf-8-sig")
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def gerar_bytes_excel(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    df_exp = df.copy()
+    for col in df_exp.columns:
+        if pd.api.types.is_datetime64tz_dtype(df_exp[col]):
+            df_exp[col] = df_exp[col].dt.tz_localize(None)
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        df_exp.to_excel(writer, index=False, sheet_name="Dados")
+    return buf.getvalue()
+
+
+def formatar_valor_kpi(val: Any, col_meta: Optional[Dict[str, Any]]) -> str:
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return "—"
+    tipo = (col_meta or {}).get("type", "number")
+    unidade = (col_meta or {}).get("unidade", "")
+    try:
+        num = float(val)
+    except Exception:
+        return str(val)
+    if tipo == "currency":
+        pref = unidade if unidade else "R$"
+        return f"{pref} {num:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    if tipo == "percent":
+        return f"{num:,.2f}%".replace(",", "X").replace(".", ",").replace("X", "%").replace("%", ".")
+    suf = f" {unidade}" if unidade else ""
+    if abs(num) >= 1000:
+        return f"{num:,.2f}{suf}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return f"{num:.4g}{suf}"
+
+
+# ==============================================================================
+# 7. CONSTRUÇÃO DO GRÁFICO PLOTLY (COM ESCALAS, PROTEÇÕES E WEBGL)
+# ==============================================================================
+def _agregar_dataframe(df: pd.DataFrame, eixo_x: str, cols_y: List[str], agregacao: str) -> pd.DataFrame:
+    if agregacao == "Nenhum (bruto)" or not eixo_x or eixo_x not in df.columns:
+        return df
+
+    cols_num_validas = [c for c in cols_y if c in df.columns and c != eixo_x]
+    if not cols_num_validas:
+        return df
+
+    df_work = df[[eixo_x] + cols_num_validas].copy()
+    for c in cols_num_validas:
+        df_work[c] = pd.to_numeric(df_work[c], errors="coerce")
+
+    mapa_agg = {
+        "Soma": "sum",
+        "Média": "mean",
+        "Contagem": "count",
+        "Máximo": "max",
+        "Mínimo": "min",
+    }
+    fn = mapa_agg.get(agregacao, "sum")
+    agrupado = df_work.groupby(eixo_x, dropna=False, sort=False)[cols_num_validas].agg(fn).reset_index()
+    return agrupado
+
+
+def _transformar_escala_serie(vals: pd.Series, escala: str) -> Tuple[pd.Series, Optional[str]]:
+    s = pd.to_numeric(vals, errors="coerce")
+    validos = s.dropna()
+    if validos.empty:
+        return s, None
+
+    if escala == "Normalizado (0-100%)":
+        vmin, vmax = validos.min(), validos.max()
+        if vmax == vmin:
+            return s.apply(lambda x: 50.0 if pd.notna(x) else np.nan), "Série constante normalizada para 50% (evitada divisão por zero)."
+        return ((s - vmin) / (vmax - vmin)) * 100.0, None
+
+    if escala == "Z-Score":
+        std = validos.std(ddof=0)
+        media = validos.mean()
+        if std == 0 or pd.isna(std):
+            return s.apply(lambda x: 0.0 if pd.notna(x) else np.nan), "Desvio padrão zero na série (Z-Score definido como 0)."
+        return (s - media) / std, None
+
+    if escala == "Base 100":
+        primeiro = validos.iloc[0]
+        if primeiro == 0 or pd.isna(primeiro):
+            return s, "Primeiro valor é zero — não foi possível aplicar Base 100 nesta série."
+        return (s / primeiro) * 100.0, None
+
+    if escala == "% do Total":
+        total = validos.sum()
+        if total == 0 or pd.isna(total):
+            return s, "Soma total é zero — não foi possível calcular % do Total."
+        return (s / total) * 100.0, None
+
+    return s, None
+
+
+def construir_figura_plotly(
+    df_base: pd.DataFrame,
+    estudio: Dict[str, Any],
+    cfg: Dict[str, Any],
+) -> Tuple[go.Figure, List[str], bool]:
+    avisos: List[str] = []
+    alerta_escala_diferente = False
+
+    col_map = {c["key"]: c for c in (estudio.get("colunas") or [])}
+    eixo_x = cfg.get("eixo_x") or ""
+    series = cfg.get("series") or []
+    escala = cfg.get("escala") or "Bruto"
+    agregacao = cfg.get("agregacao") or "Nenhum (bruto)"
+    top_n = int(cfg.get("top_n") or 0)
+    mostrar_rotulos = bool(cfg.get("mostrar_rotulos"))
+    mostrar_media = bool(cfg.get("mostrar_media"))
+    conectar_lacunas = bool(cfg.get("conectar_lacunas", True))
+    range_slider = bool(cfg.get("range_slider"))
+    modo_rolagem_celular = bool(cfg.get("modo_rolagem_celular"))
+    altura = int(cfg.get("altura") or 480)
+    filtro_cats = cfg.get("filtro_categorias") or []
+
+    if df_base.empty or not eixo_x or eixo_x not in df_base.columns or not series:
+        fig_vazia = go.Figure()
+        fig_vazia.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            title="Selecione um Eixo X e pelo menos uma série para visualizar o gráfico.",
+            height=340,
+        )
+        return fig_vazia, avisos, False
+
+    df_plot = df_base.copy()
+    if filtro_cats:
+        df_plot = df_plot[df_plot[eixo_x].astype(str).isin([str(x) for x in filtro_cats])]
+
+    cols_y = [s["coluna"] for s in series if s.get("coluna") in df_plot.columns]
+    if not cols_y:
+        fig_vazia = go.Figure()
+        fig_vazia.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+        return fig_vazia, ["Nenhuma coluna Y válida selecionada."], False
+
+    df_plot = _agregar_dataframe(df_plot, eixo_x, cols_y, agregacao)
+    if top_n > 0 and len(df_plot) > top_n:
+        df_plot = df_plot.head(top_n)
+
+    x_vals = df_plot[eixo_x].astype(str) if df_plot[eixo_x].dtype == object else df_plot[eixo_x]
+    tipos_series = [s.get("tipo", "Barras Verticais") for s in series]
+    tipo_principal = tipos_series[0]
+
+    # Gráficos especiais (univariados / hierárquicos / matriciais)
+    if tipo_principal in ("Pizza", "Rosca"):
+        s0 = series[0]
+        y_vals = pd.to_numeric(df_plot[s0["coluna"]], errors="coerce").fillna(0).clip(lower=0)
+        fig = go.Figure(
+            data=[
+                go.Pie(
+                    labels=x_vals,
+                    values=y_vals,
+                    hole=0.48 if tipo_principal == "Rosca" else 0.0,
+                    textinfo="label+percent" if not mostrar_rotulos else "label+value+percent",
+                )
+            ]
+        )
+    elif tipo_principal == "Treemap":
+        s0 = series[0]
+        y_vals = pd.to_numeric(df_plot[s0["coluna"]], errors="coerce").fillna(0).clip(lower=0)
+        fig = go.Figure(
+            data=[
+                go.Treemap(
+                    labels=x_vals,
+                    parents=[""] * len(x_vals),
+                    values=y_vals,
+                    textinfo="label+value+percent root",
+                )
+            ]
+        )
+    elif tipo_principal == "Funil":
+        s0 = series[0]
+        y_vals = pd.to_numeric(df_plot[s0["coluna"]], errors="coerce").fillna(0)
+        fig = go.Figure(data=[go.Funnel(y=x_vals, x=y_vals, textinfo="value+percent initial")])
+    elif tipo_principal == "Radar":
+        fig = go.Figure()
+        for s in series:
+            col_y = s["coluna"]
+            if col_y not in df_plot.columns:
+                continue
+            y_trans, av = _transformar_escala_serie(df_plot[col_y], escala)
+            if av:
+                avisos.append(av)
+            lbl = (col_map.get(col_y) or {}).get("label", col_y)
+            fig.add_trace(
+                go.Scatterpolar(
+                    r=y_trans,
+                    theta=x_vals,
+                    fill="toself",
+                    name=lbl,
+                    line=dict(color=s.get("cor", "#38BDF8")),
+                )
+            )
+        fig.update_layout(polar=dict(bgcolor="rgba(15, 23, 42, 0.45)"))
+    elif tipo_principal == "Heatmap":
+        z_cols = [s["coluna"] for s in series if s["coluna"] in df_plot.columns]
+        z_mat = []
+        y_labels = []
+        for c in z_cols:
+            y_trans, av = _transformar_escala_serie(df_plot[c], escala if escala != "Bruto" else "Normalizado (0-100%)")
+            if av:
+                avisos.append(av)
+            z_mat.append(y_trans.tolist())
+            y_labels.append((col_map.get(c) or {}).get("label", c))
+        fig = go.Figure(
+            data=[
+                go.Heatmap(
+                    z=z_mat,
+                    x=x_vals.tolist(),
+                    y=y_labels,
+                    colorscale="Viridis",
+                )
+            ]
+        )
+    elif tipo_principal == "Boxplot":
+        fig = go.Figure()
+        for s in series:
+            col_y = s["coluna"]
+            if col_y not in df_plot.columns:
+                continue
+            lbl = (col_map.get(col_y) or {}).get("label", col_y)
+            fig.add_trace(
+                go.Box(
+                    y=pd.to_numeric(df_plot[col_y], errors="coerce"),
+                    name=lbl,
+                    marker_color=s.get("cor", "#38BDF8"),
+                )
+            )
+    elif tipo_principal == "Histograma":
+        fig = go.Figure()
+        for s in series:
+            col_y = s["coluna"]
+            if col_y not in df_plot.columns:
+                continue
+            lbl = (col_map.get(col_y) or {}).get("label", col_y)
+            fig.add_trace(
+                go.Histogram(
+                    x=pd.to_numeric(df_plot[col_y], errors="coerce"),
+                    name=lbl,
+                    marker_color=s.get("cor", "#38BDF8"),
+                    opacity=0.78,
+                )
+            )
+        fig.update_layout(barmode="overlay")
+    elif tipo_principal == "Barras Horizontais" and len(series) == 1:
+        s0 = series[0]
+        y_trans, av = _transformar_escala_serie(df_plot[s0["coluna"]], escala)
+        if av:
+            avisos.append(av)
+        lbl = (col_map.get(s0["coluna"]) or {}).get("label", s0["coluna"])
+        fig = go.Figure(
+            data=[
+                go.Bar(
+                    y=x_vals,
+                    x=y_trans,
+                    orientation="h",
+                    name=lbl,
+                    marker_color=s0.get("cor", "#38BDF8"),
+                    text=y_trans.round(2) if mostrar_rotulos else None,
+                    textposition="auto" if mostrar_rotulos else None,
+                )
+            ]
+        )
+        fig.update_yaxes(autorange="reversed")
+    else:
+        # Gráfico cartesiano combinado (Barras + Linhas + Área + Dispersão + Bolhas + Eixo Duplo)
+        usa_eixo_duplo = (escala == "Eixo Duplo") or any(s.get("eixo_y") == "Direito" for s in series)
+        fig = make_subplots(specs=[[{"secondary_y": usa_eixo_duplo}]])
+        usar_webgl = len(df_plot) > 1000
+        ranges_esquerdo: List[float] = []
+
+        for idx, s in enumerate(series):
+            col_y = s.get("coluna")
+            if col_y not in df_plot.columns:
+                continue
+            tipo_s = s.get("tipo", "Barras Verticais")
+            cor_s = s.get("cor") or "#38BDF8"
+            lbl = (col_map.get(col_y) or {}).get("label", col_y)
+
+            eixo_sec = False
+            if usa_eixo_duplo:
+                eixo_sec = (s.get("eixo_y") == "Direito") or (escala == "Eixo Duplo" and idx > 0 and s.get("eixo_y") != "Esquerdo")
+
+            y_trans, av = _transformar_escala_serie(df_plot[col_y], escala)
+            if av:
+                avisos.append(f"{lbl}: {av}")
+
+            if not eixo_sec:
+                max_abs = pd.to_numeric(y_trans, errors="coerce").abs().max()
+                if pd.notna(max_abs) and max_abs > 0:
+                    ranges_esquerdo.append(float(max_abs))
+
+            txt_lbl = y_trans.round(2) if mostrar_rotulos else None
+
+            if tipo_s == "Barras Horizontais":
+                fig.add_trace(
+                    go.Bar(
+                        y=x_vals,
+                        x=y_trans,
+                        orientation="h",
+                        name=lbl,
+                        marker_color=cor_s,
+                        text=txt_lbl,
+                        textposition="auto" if mostrar_rotulos else None,
+                    ),
+                    secondary_y=eixo_sec,
+                )
+            elif tipo_s == "Barras Verticais":
+                fig.add_trace(
+                    go.Bar(
+                        x=x_vals,
+                        y=y_trans,
+                        name=lbl,
+                        marker_color=cor_s,
+                        text=txt_lbl,
+                        textposition="auto" if mostrar_rotulos else None,
+                    ),
+                    secondary_y=eixo_sec,
+                )
+            elif tipo_s == "Área":
+                fig.add_trace(
+                    go.Scatter(
+                        x=x_vals,
+                        y=y_trans,
+                        name=lbl,
+                        mode="lines+text" if mostrar_rotulos else "lines",
+                        fill="tozeroy",
+                        line=dict(color=cor_s, width=2.4),
+                        text=txt_lbl,
+                        textposition="top center" if mostrar_rotulos else None,
+                        connectgaps=conectar_lacunas,
+                    ),
+                    secondary_y=eixo_sec,
+                )
+            elif tipo_s in ("Dispersão", "Bolhas"):
+                scatter_cls = go.Scattergl if usar_webgl else go.Scatter
+                tamanhos = 10
+                if tipo_s == "Bolhas":
+                    v_abs = pd.to_numeric(y_trans, errors="coerce").abs().fillna(1)
+                    vmax_b = v_abs.max()
+                    tamanhos = ((v_abs / vmax_b) * 32 + 8).tolist() if vmax_b > 0 else 14
+                fig.add_trace(
+                    scatter_cls(
+                        x=x_vals,
+                        y=y_trans,
+                        name=lbl,
+                        mode="markers+text" if (mostrar_rotulos and not usar_webgl) else "markers",
+                        marker=dict(color=cor_s, size=tamanhos, opacity=0.82),
+                        text=txt_lbl if not usar_webgl else None,
+                        textposition="top center" if mostrar_rotulos else None,
+                    ),
+                    secondary_y=eixo_sec,
+                )
+            else:  # Linhas
+                scatter_cls = go.Scattergl if usar_webgl else go.Scatter
+                fig.add_trace(
+                    scatter_cls(
+                        x=x_vals,
+                        y=y_trans,
+                        name=lbl,
+                        mode="lines+markers+text" if (mostrar_rotulos and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
+                        line=dict(color=cor_s, width=2.6),
+                        marker=dict(size=6),
+                        text=txt_lbl if not usar_webgl else None,
+                        textposition="top center" if mostrar_rotulos else None,
+                        connectgaps=conectar_lacunas,
+                    ),
+                    secondary_y=eixo_sec,
+                )
+
+            if mostrar_media and idx == 0:
+                media_v = pd.to_numeric(y_trans, errors="coerce").mean()
+                if pd.notna(media_v):
+                    fig.add_hline(
+                        y=float(media_v),
+                        line_dash="dot",
+                        line_color="#FBBF24",
+                        annotation_text=f"Média: {media_v:.2f}",
+                        annotation_position="top left",
+                    )
+
+        if len(ranges_esquerdo) >= 2 and escala == "Bruto" and not usa_eixo_duplo:
+            if min(ranges_esquerdo) > 0 and (max(ranges_esquerdo) / min(ranges_esquerdo)) >= 12.0:
+                alerta_escala_diferente = True
+
+        if escala == "Escala Logarítmica":
+            fig.update_yaxes(type="log", secondary_y=False)
+        if range_slider:
+            fig.update_xaxes(rangeslider_visible=True)
+
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(15, 23, 42, 0.35)",
+        title=dict(text=cfg.get("titulo_grafico") or estudio.get("titulo") or "", font=dict(size=17)),
+        height=altura,
+        margin=dict(l=16, r=16, t=56, b=24),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+        dragmode=False if modo_rolagem_celular else "zoom",
+        hovermode="x unified" if tipo_principal not in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap") else "closest",
+        transition_duration=0,
+    )
+    return fig, avisos, alerta_escala_diferente
+
+
+# ==============================================================================
+# 8. SEÇÕES MODULARES COM @st.fragment (ANTI-TRAVAMENTO & MOBILE-FRIENDLY)
+# ==============================================================================
+@st.fragment
+def renderizar_secao_tabela_e_kpis() -> None:
+    est = st.session_state.get("estudio_atual")
+    if not est:
+        return
+
+    colunas = est.get("colunas") or []
+    dados = est.get("dados") or []
+    if not colunas:
+        st.info("Nenhuma coluna definida ainda.")
+        return
+
+    df_orig = pd.DataFrame(dados)
+    for c in colunas:
+        if c["key"] not in df_orig.columns:
+            df_orig[c["key"]] = None
+    col_keys = [c["key"] for c in colunas]
+    df_orig = df_orig[col_keys]
+    col_map = {c["key"]: c for c in colunas}
+
+    # --- Filtros Sugeridos + Manuais ---
+    sug_filtros = (est.get("sugestoes") or {}).get("filtros_sugeridos") or []
+    cols_sug_keys = [f.get("coluna") for f in sug_filtros if isinstance(f, dict) and f.get("coluna") in col_keys]
+    cols_texto = [c["key"] for c in colunas if c["type"] in ("text", "date")]
+    cols_num = [c["key"] for c in colunas if c["type"] in ("number", "currency", "percent")]
+
+    with st.expander("🔍 Filtros e Ordenação da Tabela", expanded=bool(cols_sug_keys)):
+        filtros_escolhidos: Dict[str, Any] = {}
+        cols_para_filtrar = list(dict.fromkeys(cols_sug_keys + [c for c in cols_texto[:2] if c not in cols_sug_keys]))
+
+        if cols_para_filtrar:
+            f_cols_ui = st.columns(min(3, len(cols_para_filtrar)))
+            for idx, ck in enumerate(cols_para_filtrar):
+                opcoes = sorted({str(v) for v in df_orig[ck].dropna().tolist() if str(v).strip() != ""})
+                if 1 < len(opcoes) <= 100:
+                    lbl_f = col_map[ck]["label"]
+                    sel = f_cols_ui[idx % len(f_cols_ui)].multiselect(
+                        f"Filtrar: {lbl_f}",
+                        options=opcoes,
+                        key=f"flt_cat_{ck}_{st.session_state['bridge_seq']}",
+                    )
+                    if sel:
+                        filtros_escolhidos[ck] = sel
+
+        c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1])
+        busca_txt = c_busca.text_input("🔎 Busca rápida na tabela", placeholder="Digite para filtrar qualquer palavra...", key="flt_busca_geral")
+
+        ord_atual = st.session_state.get("ordenacao_atual") or {}
+        opcoes_ord = ["(Ordem original)"] + col_keys
+        idx_ord = opcoes_ord.index(ord_atual.get("coluna")) if ord_atual.get("coluna") in opcoes_ord else 0
+        col_ord_sel = c_ord_col.selectbox(
+            "Ordenar por",
+            options=opcoes_ord,
+            index=idx_ord,
+            format_func=lambda k: "(Ordem original)" if k == "(Ordem original)" else col_map[k]["label"],
+            key="sel_ord_col",
+        )
+        dir_ord_sel = c_ord_dir.radio(
+            "Direção",
+            options=["desc", "asc"],
+            index=0 if ord_atual.get("direcao", "desc") == "desc" else 1,
+            format_func=lambda d: "↓ Maior→Menor" if d == "desc" else "↑ Menor→Maior",
+            horizontal=True,
+            key="sel_ord_dir",
+        )
+
+        if (col_ord_sel != "(Ordem original)" and col_ord_sel != ord_atual.get("coluna")) or (dir_ord_sel != ord_atual.get("direcao")):
+            nova_ord = {"coluna": "" if col_ord_sel == "(Ordem original)" else col_ord_sel, "direcao": dir_ord_sel}
+            st.session_state["ordenacao_atual"] = nova_ord
+            if nova_ord["coluna"]:
+                registrar_changelog(f"Ordenou a tabela por '{col_map[nova_ord['coluna']]['label']}' ({dir_ord_sel})")
+
+    # Aplicar filtros
+    df_filtrado = df_orig.copy()
+    for ck, sel in filtros_escolhidos.items():
+        df_filtrado = df_filtrado[df_filtrado[ck].astype(str).isin(sel)]
+
+    if busca_txt and busca_txt.strip():
+        termo = busca_txt.strip().lower()
+        mask = df_filtrado.astype(str).apply(lambda col: col.str.lower().str.contains(termo, regex=False, na=False)).any(axis=1)
+        df_filtrado = df_filtrado[mask]
+
+    if col_ord_sel and col_ord_sel != "(Ordem original)" and col_ord_sel in df_filtrado.columns:
+        df_filtrado = df_filtrado.sort_values(
+            by=col_ord_sel,
+            ascending=(dir_ord_sel == "asc"),
+            na_position="last",
+            kind="mergesort",
+        )
+
+    st.session_state["filtros_ativos_resumo"] = {
+        "categorias": filtros_escolhidos,
+        "busca_texto": busca_txt.strip() if busca_txt else "",
+    }
+    st.session_state["_df_filtrado_cache"] = df_filtrado
+
+    # --- KPIs respeitando filtros ativos ---
+    kpi_col_sel = cols_num[0] if cols_num else None
+    if len(cols_num) > 1:
+        kpi_col_sel = st.selectbox(
+            "📌 Indicador para os Cards de Resumo (KPIs)",
+            options=cols_num,
+            format_func=lambda k: col_map[k]["label"],
+            key="sel_kpi_col",
+        )
+
+    k1, k2, k3, k4 = st.columns(4)
+    with k1:
+        st.markdown(
+            f'<div class="cg-kpi-card"><div class="cg-kpi-label">Registros</div>'
+            f'<div class="cg-kpi-val">{len(df_filtrado)} <span style="font-size:0.8rem;color:#94A3B8">/ {len(df_orig)}</span></div></div>',
+            unsafe_allow_html=True,
+        )
+    if kpi_col_sel:
+        serie_kpi = pd.to_numeric(df_filtrado[kpi_col_sel], errors="coerce").dropna()
+        meta_k = col_map.get(kpi_col_sel)
+        v_max = formatar_valor_kpi(serie_kpi.max(), meta_k) if not serie_kpi.empty else "—"
+        v_min = formatar_valor_kpi(serie_kpi.min(), meta_k) if not serie_kpi.empty else "—"
+        v_med = formatar_valor_kpi(serie_kpi.mean(), meta_k) if not serie_kpi.empty else "—"
+    else:
+        v_max = v_min = v_med = "—"
+
+    with k2:
+        st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Máximo</div><div class="cg-kpi-val" style="color:#4ADE80">{v_max}</div></div>', unsafe_allow_html=True)
+    with k3:
+        st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Mínimo</div><div class="cg-kpi-val" style="color:#FB7185">{v_min}</div></div>', unsafe_allow_html=True)
+    with k4:
+        st.markdown(f'<div class="cg-kpi-card"><div class="cg-kpi-label">Média</div><div class="cg-kpi-val" style="color:#38BDF8">{v_med}</div></div>', unsafe_allow_html=True)
+
+    # --- Fontes e Data de Referência ---
+    with st.expander("📚 Fontes e Data de Referência"):
+        st.write(f"**Data / Período de Referência:** {est.get('data_referencia') or 'Não informada'}")
+        fontes = est.get("fontes") or []
+        if fontes:
+            for f in fontes:
+                st.markdown(f"- {f}")
+        else:
+            st.caption("Nenhuma fonte listada para este conjunto de dados.")
+
+    # --- Alternar entre Visualização Congelada e Edição Direta ---
+    col_t1, col_t2 = st.columns([3, 1])
+    with col_t1:
+        st.subheader("📋 Tabela Interativa")
+    with col_t2:
+        modo_ed = st.toggle("✏️ Modo Edição Direta", value=st.session_state.get("modo_edicao_tabela", False), key="tgl_modo_edicao")
+        if modo_ed != st.session_state.get("modo_edicao_tabela", False):
+            st.session_state["modo_edicao_tabela"] = modo_ed
+            st.rerun(scope="app")
+
+    # Configuração de colunas (1ª coluna congelada + formatação)
+    column_cfg = {}
+    for idx, c in enumerate(colunas):
+        k = c["key"]
+        lbl = c["label"]
+        unid = c.get("unidade") or ""
+        pinned = idx == 0
+        if c["type"] == "currency":
+            pref = f"{unid} " if unid else "R$ "
+            column_cfg[k] = st.column_config.NumberColumn(lbl, format=f"{pref}%.2f", pinned=pinned)
+        elif c["type"] == "percent":
+            column_cfg[k] = st.column_config.NumberColumn(lbl, format="%.2f%%", pinned=pinned)
+        elif c["type"] == "number":
+            fmt = f"%.2f {unid}".strip() if unid else "%.2f"
+            column_cfg[k] = st.column_config.NumberColumn(lbl, format=fmt, pinned=pinned)
+        else:
+            column_cfg[k] = st.column_config.TextColumn(lbl, pinned=pinned)
+
+    if st.session_state.get("modo_edicao_tabela"):
+        st.caption("Edite células, adicione ou remova linhas abaixo e clique em **Salvar Edições da Tabela**.")
+        df_editado = st.data_editor(
+            df_orig,
+            column_config=column_cfg,
+            num_rows="dynamic",
+            use_container_width=True,
+            key="editor_dados_principal",
+        )
+        if st.button("✅ Salvar Edições da Tabela", type="primary"):
+            salvar_snapshot_undo("Antes de editar células da tabela")
+            novos_regs = df_editado.where(pd.notna(df_editado), None).to_dict(orient="records")
+            st.session_state["estudio_atual"]["dados"] = novos_regs
+            st.session_state["modo_edicao_tabela"] = False
+            registrar_changelog(f"Editou diretamente os dados/linhas da tabela (agora com {len(novos_regs)} registros)")
+            st.session_state["bridge_seq"] += 1
+            st.toast("Edições salvas na tabela!", icon="✅")
+            st.rerun(scope="app")
+    else:
+        st.dataframe(
+            df_filtrado,
+            column_config=column_cfg,
+            use_container_width=True,
+            hide_index=True,
+            height=min(520, max(220, 48 + len(df_filtrado) * 35)),
+        )
+
+    # --- Exportação da Tabela Filtrada e Ordenada ---
+    with st.expander("⬇️ Exportar Dados (Tabela Filtrada & Backup Completo)"):
+        e1, e2, e3 = st.columns(3)
+        nome_arq = re.sub(r"[^a-zA-Z0-9_-]+", "_", est.get("titulo", "estudio")).strip("_") or "estudio"
+        with e1:
+            st.download_button(
+                "📄 Baixar CSV",
+                data=gerar_bytes_csv(df_filtrado),
+                file_name=f"{nome_arq}.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
+        with e2:
+            st.download_button(
+                "📊 Baixar Excel (.xlsx)",
+                data=gerar_bytes_excel(df_filtrado),
+                file_name=f"{nome_arq}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True,
+            )
+        with e3:
+            pacote_json = json.dumps(
+                {
+                    "estudio": est,
+                    "config_grafico": st.session_state.get("config_grafico") or {},
+                },
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
+            st.download_button(
+                "💾 Backup Projeto (.json)",
+                data=pacote_json,
+                file_name=f"{nome_arq}_projeto.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+
+
+@st.fragment
+def renderizar_estudio_grafico() -> None:
+    est = st.session_state.get("estudio_atual")
+    if not est or not est.get("colunas"):
+        return
+
+    colunas = est["colunas"]
+    col_keys = [c["key"] for c in colunas]
+    col_map = {c["key"]: c for c in colunas}
+    cfg = st.session_state.get("config_grafico") or gerar_config_grafico_padrao(est)
+
+    st.divider()
+    st.subheader("📈 Estúdio de Gráficos Personalizável")
+
+    # Presets / Visões alternativas da IA + Restaurar Padrão
+    visoes_alt = (est.get("sugestoes") or {}).get("visoes_alternativas") or []
+    btn_cols = st.columns(min(4, max(1, len(visoes_alt) + 1)))
+    with btn_cols[0]:
+        if st.button("↺ Restaurar Padrão da IA", use_container_width=True, key="btn_restaurar_graf_ia"):
+            st.session_state["config_grafico"] = gerar_config_grafico_padrao(est)
+            registrar_changelog("Restaurou o gráfico padrão sugerido pela IA")
+            st.rerun()
+
+    for idx_v, vis in enumerate(visoes_alt[:3]):
+        if isinstance(vis, dict):
+            nome_v = vis.get("nome") or f"Visão {idx_v + 1}"
+            with btn_cols[(idx_v + 1) % len(btn_cols)]:
+                if st.button(f"✨ {nome_v}", use_container_width=True, key=f"btn_vis_alt_{idx_v}"):
+                    novo_cfg = dict(cfg)
+                    if vis.get("eixo_x") in col_keys:
+                        novo_cfg["eixo_x"] = vis["eixo_x"]
+                    if isinstance(vis.get("series"), list):
+                        s_ok = [s for s in vis["series"] if isinstance(s, dict) and s.get("coluna") in col_keys]
+                        if s_ok:
+                            novo_cfg["series"] = s_ok
+                    if vis.get("escala"):
+                        novo_cfg["escala"] = vis["escala"]
+                    novo_cfg["titulo_grafico"] = vis.get("titulo_grafico") or f"{est.get('titulo')} — {nome_v}"
+                    st.session_state["config_grafico"] = novo_cfg
+                    registrar_changelog(f"Aplicou visão alternativa '{nome_v}' no gráfico")
+                    st.rerun()
+
+    df_fonte = st.session_state.get("_df_filtrado_cache")
+    if df_fonte is None or not isinstance(df_fonte, pd.DataFrame):
+        df_fonte = pd.DataFrame(est.get("dados") or [])
+
+    # Controles principais do gráfico
+    with st.expander("🎛️ Personalizar Eixos, Séries, Escalas e Aparência", expanded=True):
+        c1, c2, c3, c4 = st.columns([2, 2, 2, 1.4])
+        cfg["titulo_grafico"] = c1.text_input("Título do Gráfico", value=cfg.get("titulo_grafico", ""), key="graf_titulo")
+
+        idx_x = col_keys.index(cfg.get("eixo_x")) if cfg.get("eixo_x") in col_keys else 0
+        novo_x = c2.selectbox("Eixo X (Categorias / Tempo)", options=col_keys, index=idx_x, format_func=lambda k: col_map[k]["label"], key="graf_eixo_x")
+        if novo_x != cfg.get("eixo_x"):
+            cfg["eixo_x"] = novo_x
+            cfg["filtro_categorias"] = []
+            registrar_changelog(f"Alterou Eixo X do gráfico para '{col_map[novo_x]['label']}'")
+
+        op_agg = ["Nenhum (bruto)", "Soma", "Média", "Contagem", "Máximo", "Mínimo"]
+        idx_agg = op_agg.index(cfg.get("agregacao")) if cfg.get("agregacao") in op_agg else 0
+        cfg["agregacao"] = c3.selectbox("Agrupar Eixo X por", options=op_agg, index=idx_agg, key="graf_agg")
+
+        op_esc = ["Bruto", "Eixo Duplo", "Normalizado (0-100%)", "Z-Score", "Base 100", "% do Total", "Escala Logarítmica"]
+        idx_esc = op_esc.index(cfg.get("escala")) if cfg.get("escala") in op_esc else 0
+        nova_esc = c4.selectbox("Escala", options=op_esc, index=idx_esc, key="graf_escala")
+        if nova_esc != cfg.get("escala"):
+            cfg["escala"] = nova_esc
+            registrar_changelog(f"Alterou escala do gráfico para '{nova_esc}'")
+
+        # Gerenciamento de múltiplas séries no Eixo Y
+        series_at = cfg.get("series") or []
+        col_ser_add, col_ser_info = st.columns([2, 3])
+        with col_ser_add:
+            b_add, b_rem = st.columns(2)
+            if b_add.button("➕ Adicionar Série Y", use_container_width=True, key="btn_add_serie"):
+                pal = ["#38BDF8", "#4ADE80", "#FBBF24", "#F472B6", "#A78BFA"]
+                usadas = {s["coluna"] for s in series_at}
+                prox = next((k for k in col_keys if k not in usadas and k != cfg["eixo_x"]), col_keys[-1])
+                series_at.append(
+                    {
+                        "coluna": prox,
+                        "tipo": "Linhas",
+                        "eixo_y": "Esquerdo",
+                        "cor": pal[len(series_at) % len(pal)],
+                    }
+                )
+                cfg["series"] = series_at
+                registrar_changelog(f"Adicionou série '{col_map[prox]['label']}' ao gráfico")
+                st.rerun()
+            if b_rem.button("➖ Remover Última", use_container_width=True, disabled=len(series_at) <= 1, key="btn_rem_serie"):
+                removida = series_at.pop()
+                cfg["series"] = series_at
+                registrar_changelog(f"Removeu série '{removida.get('coluna')}' do gráfico")
+                st.rerun()
+
+        tipos_disponiveis = [
+            "Barras Verticais",
+            "Barras Horizontais",
+            "Linhas",
+            "Área",
+            "Dispersão",
+            "Bolhas",
+            "Pizza",
+            "Rosca",
+            "Radar",
+            "Treemap",
+            "Funil",
+            "Boxplot",
+            "Histograma",
+            "Heatmap",
+        ]
+
+        novas_series = []
+        for idx_s, s in enumerate(series_at):
+            sc1, sc2, sc3, sc4 = st.columns([2.2, 2, 1.3, 0.8])
+            idx_c = col_keys.index(s["coluna"]) if s.get("coluna") in col_keys else 0
+            c_sel = sc1.selectbox(f"Série {idx_s + 1} (Y)", options=col_keys, index=idx_c, format_func=lambda k: col_map[k]["label"], key=f"ser_col_{idx_s}")
+            idx_t = tipos_disponiveis.index(s["tipo"]) if s.get("tipo") in tipos_disponiveis else 0
+            t_sel = sc2.selectbox(f"Tipo {idx_s + 1}", options=tipos_disponiveis, index=idx_t, key=f"ser_tipo_{idx_s}")
+            e_sel = sc3.selectbox(f"Eixo {idx_s + 1}", options=["Esquerdo", "Direito"], index=0 if s.get("eixo_y") != "Direito" else 1, key=f"ser_eixo_{idx_s}")
+            cor_sel = sc4.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}")
+            novas_series.append({"coluna": c_sel, "tipo": t_sel, "eixo_y": e_sel, "cor": cor_sel})
+        cfg["series"] = novas_series
+
+        # Filtro de categorias direto no gráfico + Top N + Toggles mobile
+        cats_unicas = sorted({str(v) for v in df_fonte[cfg["eixo_x"]].dropna().tolist()}) if cfg["eixo_x"] in df_fonte.columns else []
+        f_g1, f_g2, f_g3 = st.columns([2.5, 1.2, 1.2])
+        if len(cats_unicas) <= 150:
+            cfg["filtro_categorias"] = f_g1.multiselect(
+                "Filtrar itens/categorias no gráfico (opcional)",
+                options=cats_unicas,
+                default=[c for c in (cfg.get("filtro_categorias") or []) if c in cats_unicas],
+                key="graf_flt_cats",
+            )
+        cfg["top_n"] = f_g2.number_input("Top N (0 = todos)", min_value=0, max_value=5000, value=int(cfg.get("top_n") or 0), step=5, key="graf_top_n")
+        cfg["altura"] = f_g3.slider("Altura (px)", min_value=320, max_value=820, value=int(cfg.get("altura") or 480), step=20, key="graf_altura")
+
+        tg1, tg2, tg3, tg4, tg5 = st.columns(5)
+        cfg["mostrar_rotulos"] = tg1.toggle("🏷️ Rótulos", value=bool(cfg.get("mostrar_rotulos")), key="graf_rot")
+        cfg["mostrar_media"] = tg2.toggle("📏 Média", value=bool(cfg.get("mostrar_media")), key="graf_med")
+        cfg["conectar_lacunas"] = tg3.toggle("🔗 Conectar lacunas", value=bool(cfg.get("conectar_lacunas", True)), key="graf_gaps")
+        cfg["range_slider"] = tg4.toggle("↔️ RangeSlider", value=bool(cfg.get("range_slider")), key="graf_rslider")
+        cfg["modo_rolagem_celular"] = tg5.toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key="graf_mobile_scroll")
+
+    st.session_state["config_grafico"] = cfg
+
+    fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
+
+    if alerta_escala:
+        st.warning("As séries selecionadas possuem magnitudes muito diferentes no mesmo eixo (>12x). Escolha um ajuste rápido:")
+        al1, al2 = st.columns(2)
+        if al1.button("⚖️ Ativar Eixo Duplo (Esquerdo/Direito)", use_container_width=True, key="btn_fix_eixo_duplo"):
+            cfg["escala"] = "Eixo Duplo"
+            if len(cfg["series"]) > 1:
+                cfg["series"][1]["eixo_y"] = "Direito"
+            st.session_state["config_grafico"] = cfg
+            registrar_changelog("Ativou Eixo Duplo no gráfico devido a diferença de magnitudes")
+            st.rerun()
+        if al2.button("📐 Normalizar Séries (0–100%)", use_container_width=True, key="btn_fix_norm"):
+            cfg["escala"] = "Normalizado (0-100%)"
+            st.session_state["config_grafico"] = cfg
+            registrar_changelog("Ativou escala Normalizada (0-100%) no gráfico")
+            st.rerun()
+
+    for av in avisos:
+        st.info(av)
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={
+            "displaylogo": False,
+            "responsive": True,
+            "scrollZoom": not cfg.get("modo_rolagem_celular", False),
+        },
+    )
+
+    html_graf = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
+    st.download_button(
+        "🌐 Baixar Gráfico Interativo (.html)",
+        data=html_graf,
+        file_name="grafico_interativo.html",
+        mime="text/html",
+    )
+
+
+# ==============================================================================
+# 9. TELA DE AUTENTICAÇÃO
+# ==============================================================================
+def renderizar_tela_login() -> None:
+    url, key, redirect_url = ler_secrets_supabase()
+    supabase_configurado = bool(url and key and SUPABASE_DISPONIVEL)
+
+    col_esq, col_centro, col_dir = st.columns([1, 1.5, 1])
+    with col_centro:
+        st.markdown(
+            """
+            <div class="cg-header-card" style="text-align:center;">
+                <h1 style="margin:0; font-size:1.8rem;">📊 Estúdio de Gráficos IA</h1>
+                <p style="color:#94A3B8; margin-top:6px; margin-bottom:0;">
+                    Pesquise dados reais com IA, edite tabelas em nuvem e crie gráficos profissionais no PC ou celular.
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        if st.session_state.get("auth_flash_error"):
+            st.error(st.session_state.pop("auth_flash_error"))
+
+        if not supabase_configurado:
+            st.warning(
+                "Secrets do Supabase ainda não configurados (`[supabase]` `url` e `key`). "
+                "Configure em `.streamlit/secrets.toml` (local) ou em **Settings > Secrets** no Streamlit Cloud."
+            )
+            if st.button("🚀 Entrar em Modo Local Temporário (sem nuvem)", type="primary", use_container_width=True):
+                st.session_state["auth_user"] = {
+                    "id": "local-temp",
+                    "email": "Modo Local (Sem Nuvem)",
+                    "modo_local": True,
+                }
+                st.rerun()
+            return
+
+        # Botão Google SSO (gera URL PKCE segura na sessão)
+        if not st.session_state.get("oauth_google_url_cache"):
+            st.session_state["oauth_google_url_cache"] = gerar_url_google_sso(url, key, redirect_url)
+
+        oauth_url = st.session_state.get("oauth_google_url_cache")
+        if oauth_url:
+            st.markdown(
+                f'<a class="cg-sso-btn" href="{oauth_url}" target="_self">'
+                f'<img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20"/>'
+                f'Entrar com Google (SSO)</a>',
+                unsafe_allow_html=True,
+            )
+            st.write("")
+
+        aba_entrar, aba_criar, aba_recuperar = st.tabs(["🔑 Entrar", "🆕 Criar Conta", "📧 Recuperar Senha"])
+
+        with aba_entrar:
+            with st.form("form_login_email"):
+                email_in = st.text_input("E-mail", placeholder="seu@email.com")
+                senha_in = st.text_input("Senha", type="password", placeholder="Sua senha")
+                enviar_login = st.form_submit_button("Entrar com E-mail e Senha", type="primary", use_container_width=True)
+                if enviar_login:
+                    if not email_in or not senha_in:
+                        st.error("Preencha e-mail e senha.")
+                    else:
+                        try:
+                            client = criar_cliente_supabase_sessao(url, key)
+                            resp = client.auth.sign_in_with_password({"email": email_in.strip(), "password": senha_in})
+                            if resp.session and resp.user:
+                                st.session_state["auth_user"] = {
+                                    "id": str(resp.user.id),
+                                    "email": str(resp.user.email),
+                                    "access_token": resp.session.access_token,
+                                    "refresh_token": resp.session.refresh_token,
+                                    "modo_local": False,
+                                }
+                                st.session_state["_sb_session_client"] = client
+                                st.session_state["projetos_carregados_flag"] = False
+                                st.rerun()
+                        except Exception as exc:
+                            st.error(f"Não foi possível entrar: {exc}")
+
+        with aba_criar:
+            with st.form("form_signup_email"):
+                novo_email = st.text_input("Seu melhor e-mail", placeholder="seu@email.com")
+                nova_senha = st.text_input("Crie uma senha (mín. 6 caracteres)", type="password")
+                conf_senha = st.text_input("Confirme a senha", type="password")
+                enviar_cad = st.form_submit_button("Criar Minha Conta", type="primary", use_container_width=True)
+                if enviar_cad:
+                    if "@" not in novo_email or "." not in novo_email:
+                        st.error("Informe um e-mail válido.")
+                    elif len(nova_senha) < 6:
+                        st.error("A senha deve ter pelo menos 6 caracteres.")
+                    elif nova_senha != conf_senha:
+                        st.error("As senhas não coincidem.")
+                    else:
+                        try:
+                            client = criar_cliente_supabase_sessao(url, key)
+                            resp = client.auth.sign_up(
+                                {
+                                    "email": novo_email.strip(),
+                                    "password": nova_senha,
+                                    "options": {"email_redirect_to": redirect_url},
+                                }
+                            )
+                            if resp.session and resp.user:
+                                st.session_state["auth_user"] = {
+                                    "id": str(resp.user.id),
+                                    "email": str(resp.user.email),
+                                    "access_token": resp.session.access_token,
+                                    "refresh_token": resp.session.refresh_token,
+                                    "modo_local": False,
+                                }
+                                st.session_state["_sb_session_client"] = client
+                                st.session_state["projetos_carregados_flag"] = False
+                                st.success("Conta criada! Entrando...")
+                                st.rerun()
+                            else:
+                                st.success("Cadastro realizado! Verifique sua caixa de entrada para confirmar o e-mail antes de entrar.")
+                        except Exception as exc:
+                            st.error(f"Erro ao cadastrar: {exc}")
+
+        with aba_recuperar:
+            with st.form("form_reset_senha"):
+                email_rec = st.text_input("E-mail cadastrado", placeholder="seu@email.com")
+                enviar_rec = st.form_submit_button("Enviar link de recuperação", use_container_width=True)
+                if enviar_rec:
+                    if not email_rec or "@" not in email_rec:
+                        st.error("Informe um e-mail válido.")
+                    else:
+                        try:
+                            client = criar_cliente_supabase_sessao(url, key)
+                            client.auth.reset_password_for_email(
+                                email_rec.strip(),
+                                options={"redirect_to": redirect_url},
+                            )
+                            st.success("Se o e-mail estiver cadastrado, enviamos as instruções de redefinição!")
+                        except Exception as exc:
+                            st.error(f"Erro ao solicitar recuperação: {exc}")
+
+
+# ==============================================================================
+# 10. APLICAÇÃO PRINCIPAL (USUÁRIO LOGADO)
+# ==============================================================================
+def renderizar_app_principal() -> None:
+    auth_user = st.session_state["auth_user"]
+    eh_local = bool(auth_user.get("modo_local"))
+
+    # Cabeçalho do usuário
+    h1, h2 = st.columns([4, 1.2])
+    with h1:
+        est_at = st.session_state.get("estudio_atual")
+        titulo_top = est_at.get("titulo") if est_at else "Estúdio de Gráficos IA"
+        st.markdown(
+            f'<div class="cg-header-card">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">'
+            f'<div><h2 style="margin:0;font-size:1.35rem;">📊 {titulo_top}</h2>'
+            f'<div style="color:#94A3B8;font-size:0.86rem;margin-top:2px;">{(est_at or {}).get("resumo_contexto") or "Crie ou carregue uma tabela para começar."}</div></div>'
+            f'<span class="cg-badge">👤 {auth_user.get("email")}</span>'
+            f'</div></div>',
+            unsafe_allow_html=True,
+        )
+    with h2:
+        st.write("")
+        if st.button("🚪 Sair (Logout)", use_container_width=True):
+            fazer_logout()
+        if st.session_state.get("historico_versoes"):
+            qtd_u = len(st.session_state["historico_versoes"])
+            if st.button(f"↩ Desfazer ({qtd_u})", use_container_width=True):
+                if desfazer_ultima_acao():
+                    st.toast("Última alteração desfeita!", icon="↩️")
+                    st.rerun()
+
+    # --- Gerenciador de Projetos Salvos na Nuvem (Supabase) ---
+    if not eh_local:
+        projetos = carregar_lista_projetos_usuario(forcar=False)
+        with st.expander(f"💾 Meus Projetos Salvos na Nuvem ({len(projetos)})", expanded=False):
+            p_c1, p_c2, p_c3 = st.columns([2.2, 1.2, 1.2])
+            est_at = st.session_state.get("estudio_atual")
+            nome_save = p_c1.text_input(
+                "Nome para salvar",
+                value=(est_at or {}).get("titulo") or "",
+                placeholder="Ex: Ranking PIB Global 2025",
+                key="inp_nome_salvar_nuvem",
+            )
+            if p_c2.button("💾 Salvar / Atualizar", type="primary", use_container_width=True, disabled=not bool(est_at)):
+                ok, msg = salvar_projeto_supabase(nome_save, criar_novo=False)
+                st.toast(msg, icon="✅" if ok else "⚠️")
+                if ok:
+                    st.rerun()
+            if p_c3.button("📑 Salvar como Novo", use_container_width=True, disabled=not bool(est_at)):
+                ok, msg = salvar_projeto_supabase(nome_save, criar_novo=True)
+                st.toast(msg, icon="✅" if ok else "⚠️")
+                if ok:
+                    st.rerun()
+
+            st.divider()
+            if not projetos:
+                st.caption("Você ainda não tem projetos salvos na sua conta.")
+            else:
+                op_proj = {p["id"]: f"{p['titulo']} ({str(p.get('updated_at', ''))[:10]})" for p in projetos}
+                l1, l2, l3, l4 = st.columns([2.6, 1, 1.4, 1])
+                sel_id = l1.selectbox(
+                    "Selecione um projeto salvo",
+                    options=list(op_proj.keys()),
+                    format_func=lambda pid: op_proj[pid],
+                    key="sel_proj_nuvem",
+                )
+                if l2.button("📂 Abrir", use_container_width=True):
+                    ok, msg = carregar_projeto_supabase(sel_id)
+                    st.toast(msg, icon="📂" if ok else "⚠️")
+                    if ok:
+                        st.rerun()
+                novo_nome_ren = l3.text_input("Novo nome", label_visibility="collapsed", placeholder="Novo nome...", key="inp_renomear_proj")
+                if l3.button("✏️ Renomear", use_container_width=True):
+                    ok, msg = renomear_projeto_supabase(sel_id, novo_nome_ren)
+                    st.toast(msg, icon="✏️" if ok else "⚠️")
+                    if ok:
+                        st.rerun()
+                if l4.button("🗑️ Excluir", use_container_width=True):
+                    ok, msg = excluir_projeto_supabase(sel_id)
+                    st.toast(msg, icon="🗑️" if ok else "⚠️")
+                    if ok:
+                        st.rerun()
+
+    # --- Assistente IA & Ponte Tampermonkey ---
+    with st.expander("🤖 Criar com IA / Pedir Alterações (Google AI Studio + Tampermonkey)", expanded=not bool(st.session_state.get("estudio_atual"))):
+        est_at = st.session_state.get("estudio_atual")
+        if est_at:
+            aba_alt, aba_novo, aba_import = st.tabs(["🔄 Pedir Alteração no Projeto Atual", "✨ Criar Novo Tema do Zero", "📥 Importar Backup (.json)"])
+        else:
+            aba_novo, aba_import = st.tabs(["✨ Criar Novo Tema com IA", "📥 Importar Backup (.json)"])
+            aba_alt = None
+
+        if aba_alt is not None:
+            with aba_alt:
+                st.caption("A IA receberá o **Estado Real Atual** da tabela/gráfico e tudo o que você mudou manualmente (`changelog_usuario`).")
+                pedido_alt = st.text_area(
+                    "Peça à IA para adicionar colunas, incluir novas informações ou ajustar tabela/gráfico...",
+                    value=st.session_state.get("ultimo_pedido_ia", ""),
+                    placeholder="Ex: Adicione uma coluna com o PIB per capita de cada país, inclua também Chile e Uruguai, e ajuste o gráfico para barras + linha.",
+                    height=85,
+                    key="ta_pedido_alteracao_ia",
+                )
+                st.session_state["ultimo_pedido_ia"] = pedido_alt
+                if st.session_state.get("changelog_usuario"):
+                    with st.expander(f"📝 Alterações manuais rastreadas ({len(st.session_state['changelog_usuario'])})"):
+                        for ch in st.session_state["changelog_usuario"]:
+                            st.markdown(f"- {ch}")
+
+                prompt_alt = montar_prompt_alteracao(pedido_alt or "Revise e aprimore os dados atuais mantendo todas as colunas e registros.")
+                renderizar_ponte_tampermonkey(
+                    prompt_texto=prompt_alt,
+                    modo_envio="continuar",
+                    tema_resumo=f"Alteração: {est_at.get('titulo', '')}",
+                    qtd_estimada=max(5, len(est_at.get("dados") or [])),
+                )
+
+        with aba_novo:
+            c_t1, c_t2 = st.columns([3, 1])
+            tema_novo = c_t1.text_input(
+                "Qual tema / gráfico você deseja criar?",
+                value=st.session_state.get("ultimo_tema_ia", ""),
+                placeholder="Ex: Maiores economias do mundo em PIB nominal e dívida/PIB em 2025",
+                key="inp_tema_novo_ia",
+            )
+            qtd_reg = c_t2.number_input("Qtd. registros", min_value=3, max_value=100, value=15, step=5, key="inp_qtd_novo_ia")
+            st.session_state["ultimo_tema_ia"] = tema_novo
+
+            tema_para_prompt = tema_novo.strip() or "Comparativo das 10 maiores empresas de tecnologia por valor de mercado e receita anual"
+            prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg))
+            renderizar_ponte_tampermonkey(
+                prompt_texto=prompt_novo,
+                modo_envio="novo",
+                tema_resumo=tema_para_prompt,
+                qtd_estimada=int(qtd_reg),
+            )
+
+        with aba_import:
+            arq_up = st.file_uploader("Subir arquivo .json exportado anteriormente", type=["json"], key="up_json_backup")
+            if arq_up is not None:
+                try:
+                    raw_up = json.loads(arq_up.read().decode("utf-8"))
+                    salvar_snapshot_undo("Antes de importar arquivo JSON")
+                    if isinstance(raw_up, dict) and "estudio" in raw_up:
+                        norm = normalizar_payload_estudio(raw_up["estudio"])
+                        aplicar_estrutura_estudio(norm, config_grafico_override=raw_up.get("config_grafico"), limpar_changelog=True)
+                    else:
+                        norm = normalizar_payload_estudio(raw_up)
+                        aplicar_estrutura_estudio(norm, limpar_changelog=True)
+                    st.toast("Backup JSON carregado com sucesso!", icon="✅")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Erro ao ler arquivo JSON: {exc}")
+
+        # Caixa de entrada para o Tampermonkey (ou colagem manual no celular)
+        st.markdown("---")
+        json_colado = st.text_area(
+            "Cole aqui os dados para o Estúdio",
+            placeholder="Estúdio Livre: o Tampermonkey cola o JSON aqui automaticamente (ou cole manualmente no celular)...",
+            height=105,
+            key="ta_estudio_json",
+        )
+        if st.button("Carregar Dados no Estúdio", type="primary", use_container_width=True, key="btn_carregar_estudio"):
+            obj_parsed, err_msg = reparar_e_parsear_json(json_colado)
+            if err_msg or obj_parsed is None:
+                st.error(err_msg or "JSON inválido.")
+            else:
+                try:
+                    salvar_snapshot_undo("Antes de carregar novos dados da IA")
+                    est_norm = normalizar_payload_estudio(obj_parsed)
+                    aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
+                    st.toast(f"Dados carregados ({len(est_norm['dados'])} registros)!", icon="🎉")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Erro ao estruturar dados: {exc}")
+
+    # Se não houver dados ainda, oferece botão de exemplo rápido
+    if not st.session_state.get("estudio_atual"):
+        st.info("👆 Digite um tema acima e clique em **Abrir Google AI Studio e Gerar Dados ↗**, ou carregue um projeto de exemplo abaixo para explorar o estúdio agora.")
+        if st.button("⚡ Carregar Exemplo Demonstrativo (Economias Globais)", use_container_width=False):
+            exemplo = {
+                "titulo": "Principais Economias Globais — PIB & Inflação",
+                "resumo_contexto": "Comparativo demonstrativo de PIB nominal (US$ tri), crescimento anual e inflação.",
+                "data_referencia": "Exemplo Demonstrativo",
+                "fontes": ["FMI (World Economic Outlook — Exemplo)"],
+                "colunas": [
+                    {"key": "pais", "label": "País", "type": "text", "unidade": "", "direcao_ideal": "neutro"},
+                    {"key": "regiao", "label": "Região", "type": "text", "unidade": "", "direcao_ideal": "neutro"},
+                    {"key": "pib_tri", "label": "PIB (US$ Tri)", "type": "currency", "unidade": "US$", "direcao_ideal": "maior"},
+                    {"key": "crescimento_pct", "label": "Crescimento (%)", "type": "percent", "unidade": "%", "direcao_ideal": "maior"},
+                    {"key": "inflacao_pct", "label": "Inflação (%)", "type": "percent", "unidade": "%", "direcao_ideal": "menor"},
+                ],
+                "dados": [
+                    {"pais": "Estados Unidos", "regiao": "América do Norte", "pib_tri": 29.1, "crescimento_pct": 2.6, "inflacao_pct": 2.9},
+                    {"pais": "China", "regiao": "Ásia", "pib_tri": 18.5, "crescimento_pct": 4.8, "inflacao_pct": 0.6},
+                    {"pais": "Alemanha", "regiao": "Europa", "pib_tri": 4.7, "crescimento_pct": 0.2, "inflacao_pct": 2.3},
+                    {"pais": "Japão", "regiao": "Ásia", "pib_tri": 4.1, "crescimento_pct": 0.9, "inflacao_pct": 2.5},
+                    {"pais": "Índia", "regiao": "Ásia", "pib_tri": 3.9, "crescimento_pct": 6.8, "inflacao_pct": 4.7},
+                    {"pais": "Reino Unido", "regiao": "Europa", "pib_tri": 3.5, "crescimento_pct": 1.1, "inflacao_pct": 2.5},
+                    {"pais": "França", "regiao": "Europa", "pib_tri": 3.2, "crescimento_pct": 1.1, "inflacao_pct": 2.1},
+                    {"pais": "Brasil", "regiao": "América do Sul", "pib_tri": 2.3, "crescimento_pct": 2.9, "inflacao_pct": 4.4},
+                ],
+                "sugestoes": {
+                    "ordenacao_padrao": {"coluna": "pib_tri", "direcao": "desc"},
+                    "filtros_sugeridos": [{"coluna": "regiao", "label": "Região"}],
+                    "grafico_padrao": {
+                        "titulo_grafico": "PIB (US$ Tri) vs Crescimento (%)",
+                        "eixo_x": "pais",
+                        "series": [
+                            {"coluna": "pib_tri", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8"},
+                            {"coluna": "crescimento_pct", "tipo": "Linhas", "eixo_y": "Direito", "cor": "#4ADE80"},
+                        ],
+                        "escala": "Eixo Duplo",
+                        "top_n": 15,
+                    },
+                    "visoes_alternativas": [
+                        {
+                            "nome": "Crescimento vs Inflação",
+                            "eixo_x": "pais",
+                            "series": [
+                                {"coluna": "crescimento_pct", "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#4ADE80"},
+                                {"coluna": "inflacao_pct", "tipo": "Linhas", "eixo_y": "Esquerdo", "cor": "#FB7185"},
+                            ],
+                            "escala": "Bruto",
+                        },
+                        {
+                            "nome": "Participação PIB (Rosca)",
+                            "eixo_x": "pais",
+                            "series": [{"coluna": "pib_tri", "tipo": "Rosca", "eixo_y": "Esquerdo", "cor": "#38BDF8"}],
+                            "escala": "Bruto",
+                        },
+                    ],
+                },
+            }
+            aplicar_estrutura_estudio(normalizar_payload_estudio(exemplo), limpar_changelog=True)
+            st.rerun()
+        return
+
+    # --- Gerenciador Manual de Colunas (Adicionar / Calculada / Renomear / Remover) ---
+    est = st.session_state["estudio_atual"]
+    colunas = est.get("colunas") or []
+    col_keys = [c["key"] for c in colunas]
+    col_map = {c["key"]: c for c in colunas}
+    cols_num = [c["key"] for c in colunas if c["type"] in ("number", "currency", "percent")]
+
+    with st.expander("🛠️ Gerenciar Colunas (Adicionar, Calculada, Renomear, Remover)", expanded=False):
+        mc1, mc2, mc3 = st.tabs(["➕ Nova Coluna / Calculada", "✏️ Renomear / Alterar Tipo", "🗑️ Remover Coluna(s)"])
+
+        with mc1:
+            tipo_add = st.radio("Modo de criação", ["Coluna Manual", "Coluna Calculada"], horizontal=True, key="rad_tipo_add_col")
+            if tipo_add == "Coluna Manual":
+                a1, a2, a3 = st.columns([2, 1.2, 1.5])
+                novo_lbl = a1.text_input("Nome da nova coluna", placeholder="Ex: Observação", key="add_col_lbl")
+                novo_tp = a2.selectbox("Tipo", ["text", "number", "currency", "percent", "date"], key="add_col_tp")
+                val_pad = a3.text_input("Valor inicial", value="0" if novo_tp in ("number", "currency", "percent") else "", key="add_col_def")
+                if st.button("Adicionar Coluna Manual", type="primary", key="btn_exec_add_manual"):
+                    if not novo_lbl.strip():
+                        st.error("Informe o nome da coluna.")
+                    else:
+                        base_k = re.sub(r"[^a-z0-9_]+", "_", novo_lbl.strip().lower()).strip("_") or "coluna"
+                        k_final = base_k
+                        suf = 2
+                        while k_final in col_keys:
+                            k_final = f"{base_k}_{suf}"
+                            suf += 1
+                        salvar_snapshot_undo(f"Antes de adicionar coluna '{novo_lbl}'")
+                        val_conv: Any = val_pad
+                        if novo_tp in ("number", "currency", "percent"):
+                            try:
+                                val_conv = float(str(val_pad).replace(",", "."))
+                            except Exception:
+                                val_conv = None
+                        est["colunas"].append(
+                            {"key": k_final, "label": novo_lbl.strip(), "type": novo_tp, "unidade": "", "direcao_ideal": "neutro"}
+                        )
+                        for r in est["dados"]:
+                            r[k_final] = val_conv
+                        registrar_changelog(f"Adicionou a coluna manual '{novo_lbl.strip()}' (tipo {novo_tp})")
+                        st.session_state["bridge_seq"] += 1
+                        st.toast(f"Coluna '{novo_lbl.strip()}' adicionada!", icon="✅")
+                        st.rerun()
+            else:
+                if not cols_num:
+                    st.info("É necessário ter pelo menos 1 coluna numérica para criar uma coluna calculada.")
+                else:
+                    cc1, cc2, cc3, cc4 = st.columns([2, 1.5, 1.2, 1.5])
+                    calc_lbl = cc1.text_input("Nome da coluna calculada", placeholder="Ex: Margem (%)", key="calc_col_lbl")
+                    col_a = cc2.selectbox("Coluna A", options=cols_num, format_func=lambda k: col_map[k]["label"], key="calc_col_a")
+                    op_calc = cc3.selectbox("Operação", ["+", "-", "*", "/", "% do Total (Coluna A)"], key="calc_op")
+                    col_b = cc4.selectbox(
+                        "Coluna B",
+                        options=cols_num,
+                        format_func=lambda k: col_map[k]["label"],
+                        disabled=(op_calc == "% do Total (Coluna A)"),
+                        key="calc_col_b",
+                    )
+                    if st.button("Criar Coluna Calculada", type="primary", key="btn_exec_add_calc"):
+                        if not calc_lbl.strip():
+                            st.error("Informe o nome da nova coluna.")
+                        else:
+                            base_k = re.sub(r"[^a-z0-9_]+", "_", calc_lbl.strip().lower()).strip("_") or "calc"
+                            k_final = base_k
+                            suf = 2
+                            while k_final in col_keys:
+                                k_final = f"{base_k}_{suf}"
+                                suf += 1
+                            salvar_snapshot_undo(f"Antes de criar coluna calculada '{calc_lbl}'")
+                            vals_a = [r.get(col_a) for r in est["dados"]]
+                            soma_a = sum(float(x) for x in vals_a if isinstance(x, (int, float)) and not np.isnan(x))
+                            for r in est["dados"]:
+                                va = r.get(col_a)
+                                vb = r.get(col_b)
+                                try:
+                                    fa = float(va) if va is not None else None
+                                    fb = float(vb) if vb is not None else None
+                                except Exception:
+                                    fa = fb = None
+                                if op_calc == "% do Total (Coluna A)":
+                                    r[k_final] = round((fa / soma_a) * 100.0, 4) if (fa is not None and soma_a != 0) else None
+                                elif fa is None or fb is None:
+                                    r[k_final] = None
+                                elif op_calc == "+":
+                                    r[k_final] = round(fa + fb, 4)
+                                elif op_calc == "-":
+                                    r[k_final] = round(fa - fb, 4)
+                                elif op_calc == "*":
+                                    r[k_final] = round(fa * fb, 4)
+                                elif op_calc == "/":
+                                    r[k_final] = round(fa / fb, 4) if fb != 0 else None
+
+                            tp_res = "percent" if op_calc == "% do Total (Coluna A)" else "number"
+                            est["colunas"].append(
+                                {"key": k_final, "label": calc_lbl.strip(), "type": tp_res, "unidade": "%" if tp_res == "percent" else "", "direcao_ideal": "maior"}
+                            )
+                            registrar_changelog(f"Criou coluna calculada '{calc_lbl.strip()}' ({col_a} {op_calc} {col_b if op_calc != '% do Total (Coluna A)' else ''})")
+                            st.session_state["bridge_seq"] += 1
+                            st.toast(f"Coluna calculada '{calc_lbl.strip()}' criada!", icon="🧮")
+                            st.rerun()
+
+        with mc2:
+            if col_keys:
+                r1, r2, r3, r4 = st.columns([1.8, 1.8, 1.2, 1.2])
+                col_ren = r1.selectbox("Coluna para editar", options=col_keys, format_func=lambda k: col_map[k]["label"], key="ren_col_sel")
+                meta_r = col_map[col_ren]
+                novo_lbl_r = r2.text_input("Novo nome (label)", value=meta_r["label"], key="ren_col_lbl")
+                tipos_l = ["text", "number", "currency", "percent", "date"]
+                novo_tp_r = r3.selectbox("Tipo", tipos_l, index=tipos_l.index(meta_r["type"]) if meta_r["type"] in tipos_l else 0, key="ren_col_tp")
+                nova_un_r = r4.text_input("Unidade", value=meta_r.get("unidade", ""), key="ren_col_un")
+                if st.button("Aplicar Alteração na Coluna", key="btn_exec_ren_col"):
+                    salvar_snapshot_undo(f"Antes de alterar coluna '{meta_r['label']}'")
+                    lbl_ant = meta_r["label"]
+                    meta_r["label"] = novo_lbl_r.strip() or lbl_ant
+                    meta_r["type"] = novo_tp_r
+                    meta_r["unidade"] = nova_un_r.strip()
+                    st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
+                    registrar_changelog(f"Renomeou/alterou coluna '{lbl_ant}' para '{meta_r['label']}' (tipo {novo_tp_r})")
+                    st.session_state["bridge_seq"] += 1
+                    st.toast("Coluna atualizada!", icon="✏️")
+                    st.rerun()
+
+        with mc3:
+            if len(col_keys) <= 1:
+                st.caption("É necessário manter pelo menos 1 coluna na tabela.")
+            else:
+                cols_del = st.multiselect(
+                    "Selecione coluna(s) para remover definitivamente",
+                    options=col_keys,
+                    format_func=lambda k: col_map[k]["label"],
+                    key="del_cols_multi",
+                )
+                if st.button("🗑️ Remover Colunas Selecionadas", disabled=not cols_del, key="btn_exec_del_cols"):
+                    if len(cols_del) >= len(col_keys):
+                        st.error("Mantenha pelo menos 1 coluna na tabela.")
+                    else:
+                        nomes_rem = [col_map[k]["label"] for k in cols_del]
+                        salvar_snapshot_undo("Antes de remover coluna(s)")
+                        est["colunas"] = [c for c in est["colunas"] if c["key"] not in cols_del]
+                        for r in est["dados"]:
+                            for kd in cols_del:
+                                r.pop(kd, None)
+                        limpar_referencias_quebradas()
+                        registrar_changelog(
+                            f"Removeu definitivamente a(s) coluna(s) {', '.join(repr(n) for n in nomes_rem)} — NÃO recriar"
+                        )
+                        st.session_state["bridge_seq"] += 1
+                        st.toast("Coluna(s) removida(s)!", icon="🗑️")
+                        st.rerun()
+
+    # Seções fragmentadas de alta performance
+    renderizar_secao_tabela_e_kpis()
+    renderizar_estudio_grafico()
+
+
+# ==============================================================================
+# 11. PONTO DE ENTRADA
+# ==============================================================================
+def main() -> None:
+    inicializar_estado()
+    processar_retorno_oauth()
+
+    if not st.session_state.get("auth_user"):
+        renderizar_tela_login()
+    else:
+        renderizar_app_principal()
+
+
+if __name__ == "__main__":
+    main()
