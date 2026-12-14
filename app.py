@@ -193,6 +193,12 @@ _cg_table_editor_comp = (
     if os.path.isdir(_TABLE_COMP_DIR)
     else None
 )
+_IMG_PASTE_DIR = os.path.join(_BASE_DIR, "cg_image_paste")
+_cg_image_paste_comp = (
+    components.declare_component("cg_image_paste", path=_IMG_PASTE_DIR)
+    if os.path.isdir(_IMG_PASTE_DIR)
+    else None
+)
 
 
 class MemoriaAuthStorage:
@@ -1448,6 +1454,9 @@ def inicializar_estado() -> None:
         "ultimo_tema_ia": "",
         "_paginacao_pendente": None,
         "_graf_wseq": 1,
+        "_ia_imgs_alt": [],
+        "_ia_imgs_novo": [],
+        "_ia_img_reset_seq": 1,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1486,6 +1495,9 @@ def executar_novo_projeto_zero() -> None:
     st.session_state["ultimo_pedido_ia"] = ""
     st.session_state["ultimo_tema_ia"] = ""
     st.session_state["_paginacao_pendente"] = None
+    st.session_state["_ia_imgs_alt"] = []
+    st.session_state["_ia_imgs_novo"] = []
+    st.session_state["_ia_img_reset_seq"] = st.session_state.get("_ia_img_reset_seq", 1) + 1
     st.session_state.pop("_df_filtrado_cache", None)
     st.session_state.pop("ta_estudio_json", None)
     _limpar_widgets_estado_estudio(apenas_grafico=False)
@@ -1669,21 +1681,28 @@ Tipos aceitos para "tipo" da série: "Barras Verticais", "Barras Horizontais", "
 """.strip()
 
 
-def montar_prompt_criacao(tema: str, qtd_itens: int = 0) -> str:
+def montar_prompt_criacao(tema: str, qtd_itens: int = 0, tem_imagens: bool = False) -> str:
     regra_qtd = (
         "Quantidade de registros: traga TODOS os registros relevantes existentes para responder ao tema com completude (se for um volume grande de registros ou muitas colunas, entregue em etapas usando o campo 'paginacao' sem omitir itens)."
         if qtd_itens <= 0
         else f"Quantidade exata/aproximada de registros/linhas principais: {qtd_itens} registros bem representativos (divida em etapas via 'paginacao' se o JSON completo ficar muito extenso)."
     )
+    tema_clean = tema.strip() or "Analise a(s) imagem(ns) anexada(s), extraia todos os dados e crie a estrutura completa de tabela e gráfico."
+    bloco_img = (
+        "IMAGENS ANEXADAS: Analise cuidadosamente a(s) imagem(ns) enviada(s) junto a este prompt (extraia números, rótulos, legendas, tabelas ou detalhes visuais com fidelidade) e complemente com pesquisa na web se necessário.\n"
+        if tem_imagens
+        else ""
+    )
     return (
         f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
-        f"TEMA / OBJETIVO DO GRÁFICO: {tema.strip()}\n"
+        f"TEMA / OBJETIVO DO GRÁFICO: {tema_clean}\n"
+        f"{bloco_img}"
         f"{regra_qtd}\n\n"
         f"{CONTRATO_SCHEMA_PROMPT}"
     )
 
 
-def montar_prompt_alteracao(pedido: str) -> str:
+def montar_prompt_alteracao(pedido: str, tem_imagens: bool = False) -> str:
     est = st.session_state.get("estudio_atual") or {}
     changelog = st.session_state.get("changelog_usuario") or []
     cfg_graf = st.session_state.get("config_grafico") or {}
@@ -1709,6 +1728,11 @@ def montar_prompt_alteracao(pedido: str) -> str:
         if changelog
         else "- Nenhuma alteração manual registrada desde a última resposta."
     )
+    bloco_img = (
+        "IMAGENS ANEXADAS: Analise a(s) imagem(ns) enviada(s) neste prompt para compreender visualmente o que o usuário está mostrando (dados, erros, ajustes visuais ou tabela) e aplique sobre o ESTADO REAL ATUAL.\n\n"
+        if tem_imagens
+        else ""
+    )
 
     return (
         "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
@@ -1717,6 +1741,7 @@ def montar_prompt_alteracao(pedido: str) -> str:
         "O usuário editou o projeto diretamente no aplicativo. "
         "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n"
         "Se a tabela atualizada ficar muito extensa (muitos registros ou muitas colunas), use a entrega em etapas ('paginacao') garantindo que todos os registros devidos sejam entregues ao longo das etapas.\n\n"
+        f"{bloco_img}"
         f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
         f"PEDIDO DO USUÁRIO AGORA:\n{pedido.strip()}\n\n"
         f"ESTADO REAL ATUAL (JSON):\n```json\n{json.dumps(estado_real, ensure_ascii=False)}\n```\n\n"
@@ -1724,10 +1749,28 @@ def montar_prompt_alteracao(pedido: str) -> str:
     )
 
 
-def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resumo: str, qtd_estimada: int) -> None:
+def renderizar_ponte_tampermonkey(
+    prompt_texto: str,
+    modo_envio: str,
+    tema_resumo: str,
+    qtd_estimada: int,
+    imagens: Optional[List[Dict[str, Any]]] = None,
+) -> None:
     """Renderiza componente HTML leve com cg-estudio-pr-data e lnk-ai-cg-estudio."""
     seq = st.session_state.get("bridge_seq", 1)
-    sig_hash = hashlib.md5(f"{seq}|{modo_envio}|{prompt_texto[:250]}|{len(prompt_texto)}".encode("utf-8")).hexdigest()[:12]
+    imgs_validas = [
+        {
+            "name": str(im.get("name") or "imagem.png"),
+            "mime": str(im.get("mime") or "image/png"),
+            "dataUrl": str(im.get("dataUrl") or ""),
+        }
+        for im in (imagens or [])
+        if isinstance(im, dict) and str(im.get("dataUrl") or "").startswith("data:image/")
+    ]
+    imgs_sig = "|".join(f"{im['name']}:{len(im['dataUrl'])}" for im in imgs_validas)
+    sig_hash = hashlib.md5(
+        f"{seq}|{modo_envio}|{prompt_texto[:250]}|{len(prompt_texto)}|{imgs_sig}".encode("utf-8")
+    ).hexdigest()[:12]
 
     payload_bridge = {
         "sig": sig_hash,
@@ -1740,14 +1783,16 @@ def renderizar_ponte_tampermonkey(prompt_texto: str, modo_envio: str, tema_resum
         "total_lotes": 1,
         "concluido": False,
         "prompt": prompt_texto,
+        "imagens": imgs_validas,
     }
     json_seguro = json.dumps(payload_bridge, ensure_ascii=False).replace("</", "<\\/")
     url_ai = "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen#tm_estudio_auto=1"
 
+    suf_img = f" ({len(imgs_validas)} img)" if imgs_validas else ""
     label_btn = (
-        "🚀 Abrir Google AI Studio e Gerar Dados ↗"
+        f"🚀 Abrir Google AI Studio e Gerar Dados{suf_img} ↗"
         if modo_envio == "novo"
-        else "🤖 Enviar Alteração para o AI Studio ↗"
+        else f"🤖 Enviar Alteração para o AI Studio{suf_img} ↗"
     )
 
     html_comp = f"""
@@ -4290,12 +4335,29 @@ def renderizar_app_principal() -> None:
                         for ch in st.session_state["changelog_usuario"]:
                             st.markdown(f"- {ch}")
 
-                prompt_alt = montar_prompt_alteracao(pedido_alt or "Revise e aprimore os dados atuais mantendo todas as colunas e registros.")
+                if _cg_image_paste_comp is not None:
+                    res_img_alt = _cg_image_paste_comp(
+                        reset_seq=st.session_state.get("_ia_img_reset_seq", 1),
+                        key="cg_img_paste_alt",
+                    )
+                    if isinstance(res_img_alt, dict) and isinstance(res_img_alt.get("images"), list):
+                        st.session_state["_ia_imgs_alt"] = res_img_alt["images"]
+                imgs_alt = st.session_state.get("_ia_imgs_alt") or []
+
+                prompt_alt = montar_prompt_alteracao(
+                    pedido_alt or (
+                        "Analise a(s) imagem(ns) anexada(s) e aplique as atualizações necessárias no projeto atual."
+                        if imgs_alt
+                        else "Revise e aprimore os dados atuais mantendo todas as colunas e registros."
+                    ),
+                    tem_imagens=bool(imgs_alt),
+                )
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_alt,
                     modo_envio="continuar",
                     tema_resumo=f"Alteração: {est_at.get('titulo', '')}",
                     qtd_estimada=max(5, len(est_at.get("dados") or [])),
+                    imagens=imgs_alt,
                 )
 
         with aba_novo:
@@ -4317,20 +4379,30 @@ def renderizar_app_principal() -> None:
             )
             st.session_state["ultimo_tema_ia"] = tema_novo
 
-            if tema_novo.strip():
-                tema_para_prompt = tema_novo.strip()
+            if _cg_image_paste_comp is not None:
+                res_img_novo = _cg_image_paste_comp(
+                    reset_seq=st.session_state.get("_ia_img_reset_seq", 1),
+                    key="cg_img_paste_novo",
+                )
+                if isinstance(res_img_novo, dict) and isinstance(res_img_novo.get("images"), list):
+                    st.session_state["_ia_imgs_novo"] = res_img_novo["images"]
+            imgs_novo = st.session_state.get("_ia_imgs_novo") or []
+
+            if tema_novo.strip() or imgs_novo:
+                tema_para_prompt = tema_novo.strip() or "Extrair dados da(s) imagem(ns) anexada(s)"
                 tema_exib = tema_para_prompt.replace("$", "\\$")
                 st.caption(f"Tema pronto para envio: **{tema_exib}**")
                 st.caption("📦 Se o volume de dados/colunas for grande, o AI Studio entregará automaticamente em etapas (lotes) e o Tampermonkey juntará tudo antes de carregar.")
-                prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg))
+                prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg), tem_imagens=bool(imgs_novo))
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_novo,
                     modo_envio="novo",
                     tema_resumo=tema_para_prompt,
                     qtd_estimada=max(10, int(qtd_reg) if int(qtd_reg) > 0 else 25),
+                    imagens=imgs_novo,
                 )
             else:
-                st.info("✍️ Digite o tema desejado acima e aperte **Enter** (ou clique fora da caixa) para liberar o botão do Google AI Studio.")
+                st.info("✍️ Digite o tema desejado acima e aperte **Enter** (ou cole uma imagem com **Ctrl+V**) para liberar o botão do Google AI Studio.")
 
         with aba_import:
             arq_up = st.file_uploader("Subir arquivo .json exportado anteriormente", type=["json"], key="up_json_backup")
