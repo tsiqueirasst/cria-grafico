@@ -1964,11 +1964,12 @@ def renderizar_tela_login() -> None:
         oauth_url = st.session_state.get("oauth_google_url_cache")
         if oauth_url:
             st.markdown(
-                f'<a class="cg-sso-btn" href="{oauth_url}" target="_blank" rel="noopener noreferrer">'
+                f'<a class="cg-sso-btn" href="{oauth_url}" target="_top">'
                 f'<img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" width="20" height="20"/>'
                 f'Entrar com Google (SSO)</a>',
                 unsafe_allow_html=True,
             )
+            st.caption(f"Ou [abrir login Google em nova aba]({oauth_url}).")
             st.write("")
 
         aba_entrar, aba_criar, aba_recuperar = st.tabs(["🔑 Entrar", "🆕 Criar Conta", "📧 Recuperar Senha"])
@@ -2191,14 +2192,18 @@ def renderizar_app_principal() -> None:
             )
             st.session_state["ultimo_tema_ia"] = tema_novo
 
-            tema_para_prompt = tema_novo.strip() or "Comparativo das 10 maiores empresas de tecnologia por valor de mercado e receita anual"
-            prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg))
-            renderizar_ponte_tampermonkey(
-                prompt_texto=prompt_novo,
-                modo_envio="novo",
-                tema_resumo=tema_para_prompt,
-                qtd_estimada=max(10, int(qtd_reg) if int(qtd_reg) > 0 else 25),
-            )
+            if tema_novo.strip():
+                tema_para_prompt = tema_novo.strip()
+                st.caption(f"Tema pronto para envio: **{tema_para_prompt}**")
+                prompt_novo = montar_prompt_criacao(tema_para_prompt, int(qtd_reg))
+                renderizar_ponte_tampermonkey(
+                    prompt_texto=prompt_novo,
+                    modo_envio="novo",
+                    tema_resumo=tema_para_prompt,
+                    qtd_estimada=max(10, int(qtd_reg) if int(qtd_reg) > 0 else 25),
+                )
+            else:
+                st.info("✍️ Digite o tema desejado acima e aperte **Enter** (ou clique fora da caixa) para liberar o botão do Google AI Studio.")
 
         with aba_import:
             arq_up = st.file_uploader("Subir arquivo .json exportado anteriormente", type=["json"], key="up_json_backup")
