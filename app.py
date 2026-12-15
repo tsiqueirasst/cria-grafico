@@ -1162,40 +1162,65 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
     }
 
 
+def identificar_chaves_identidade(colunas: List[Dict[str, Any]]) -> List[str]:
+    keys_todas = [c.get("key") for c in colunas if c.get("key")]
+    padroes_id = [
+        r"\b(pais|country|estado|state|cidade|city|municipio|entidade|ticker|empresa|time|equipe)\b",
+        r"\b(ano|year|data|date|periodo|period|mes|month|dia|day)\b",
+        r"\b(id|codigo|code|sigla|iso3|uf)\b",
+    ]
+    chaves_id: List[str] = []
+    for pat in padroes_id:
+        for k in keys_todas:
+            if k not in chaves_id and re.search(pat, k, re.IGNORECASE):
+                chaves_id.append(k)
+    return chaves_id if chaves_id else (keys_todas[:2] if len(keys_todas) >= 2 else keys_todas)
+
+
 def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
-    """Anexa registros de uma etapa (2+) ao estúdio atual sem duplicar linhas."""
+    """Mescla ou anexa registros com suporte a atualização inteligente por chave composta (ex.: pais + ano)."""
     novos_raw = lote_obj.get("dados")
     if not isinstance(novos_raw, list):
         novos_raw = []
 
     colunas_base = list(estudio_base.get("colunas") or [])
-    dados_atuais = list(estudio_base.get("dados") or [])
+    dados_atuais = [dict(r) for r in (estudio_base.get("dados") or []) if isinstance(r, dict)]
     lote_norm = normalizar_payload_estudio({
         "colunas": colunas_base,
         "dados": novos_raw,
     })
-    chaves_cols = [c["key"] for c in colunas_base]
+    novos_normalizados = [dict(r) for r in (lote_norm.get("dados") or []) if isinstance(r, dict)]
 
-    def _assinatura_linha(row: Dict[str, Any]) -> str:
-        if chaves_cols:
-            return "|".join(str(row.get(k, "")).strip().lower() for k in chaves_cols)
-        return json.dumps(row, sort_keys=True, ensure_ascii=False)
+    chaves_id = identificar_chaves_identidade(colunas_base)
 
-    vistos = {_assinatura_linha(r) for r in dados_atuais if isinstance(r, dict)}
-    adicionados = 0
-    for r in lote_norm.get("dados") or []:
-        if not isinstance(r, dict):
-            continue
-        sig = _assinatura_linha(r)
-        if sig in vistos:
-            continue
-        vistos.add(sig)
-        dados_atuais.append(dict(r))
-        adicionados += 1
+    def _sig_id(row: Dict[str, Any]) -> str:
+        return "|".join(str(row.get(k, "")).strip().lower() for k in chaves_id)
+
+    indices_existentes: Dict[str, int] = {}
+    for idx_row, r in enumerate(dados_atuais):
+        s = _sig_id(r)
+        if s and s != "|".join([""] * len(chaves_id)):
+            indices_existentes[s] = idx_row
+
+    adicionados_ou_atualizados = 0
+    for r_novo in novos_normalizados:
+        s_novo = _sig_id(r_novo)
+        if s_novo in indices_existentes:
+            idx_dest = indices_existentes[s_novo]
+            reg_dest = dados_atuais[idx_dest]
+            for k_v, val_v in r_novo.items():
+                if val_v is not None and val_v != "":
+                    reg_dest[k_v] = val_v
+            adicionados_ou_atualizados += 1
+        else:
+            dados_atuais.append(r_novo)
+            if s_novo:
+                indices_existentes[s_novo] = len(dados_atuais) - 1
+            adicionados_ou_atualizados += 1
 
     combinado = dict(estudio_base)
     combinado["dados"] = dados_atuais
-    return normalizar_payload_estudio(combinado), adicionados
+    return normalizar_payload_estudio(combinado), adicionados_ou_atualizados
 
 
 MOEDAS_SUPORTE: List[Tuple[str, str, str]] = [
@@ -1739,12 +1764,29 @@ def montar_prompt_criacao(
     )
 
 
-def montar_prompt_alteracao(pedido: str, tem_imagens: bool = False) -> str:
+def montar_prompt_alteracao(
+    pedido: str,
+    tem_imagens: bool = False,
+    filtro_entidade: Optional[Tuple[str, str]] = None,
+) -> str:
     est = st.session_state.get("estudio_atual") or {}
     changelog = st.session_state.get("changelog_usuario") or []
     cfg_graf = st.session_state.get("config_grafico") or {}
     ord_at = st.session_state.get("ordenacao_atual") or {}
     filtros_at = st.session_state.get("filtros_ativos_resumo") or {}
+    dados_completos = est.get("dados") or []
+
+    recorte_ativo = False
+    col_recorte, val_recorte = "", ""
+    if filtro_entidade and len(filtro_entidade) == 2 and filtro_entidade[0] and filtro_entidade[1] and filtro_entidade[1] != "(Tabela inteira)":
+        col_recorte, val_recorte = filtro_entidade[0], filtro_entidade[1]
+        dados_envio = [r for r in dados_completos if isinstance(r, dict) and str(r.get(col_recorte, "")).strip().lower() == val_recorte.strip().lower()]
+        if dados_envio:
+            recorte_ativo = True
+        else:
+            dados_envio = dados_completos
+    else:
+        dados_envio = dados_completos
 
     estado_real = {
         "titulo": est.get("titulo"),
@@ -1752,7 +1794,7 @@ def montar_prompt_alteracao(pedido: str, tem_imagens: bool = False) -> str:
         "data_referencia": est.get("data_referencia"),
         "fontes": est.get("fontes"),
         "colunas": est.get("colunas"),
-        "dados": est.get("dados"),
+        "dados": dados_envio,
         "estado_interface": {
             "ordenacao": ord_at,
             "filtros_ativos": filtros_at,
@@ -1771,6 +1813,15 @@ def montar_prompt_alteracao(pedido: str, tem_imagens: bool = False) -> str:
         else ""
     )
 
+    if recorte_ativo:
+        aviso_recorte = (
+            f"RECORTE DE ESCOPO ATIVO ({col_recorte} = \"{val_recorte}\"):\n"
+            f"O ESTADO REAL ATUAL abaixo contém EXCLUSIVAMENTE os {len(dados_envio)} registros de \"{val_recorte}\" para manter o prompt enxuto e rápido. "
+            f"Retorne EXCLUSIVAMENTE os registros atualizados deste recorte (eles serão mesclados automaticamente no Estúdio com os demais {len(dados_completos) - len(dados_envio)} registros dos outros países sem perder nada).\n\n"
+        )
+    else:
+        aviso_recorte = ""
+
     return (
         "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
         "ATENÇÃO — REGRA ABSOLUTA DE SINCRONIZAÇÃO:\n"
@@ -1779,6 +1830,7 @@ def montar_prompt_alteracao(pedido: str, tem_imagens: bool = False) -> str:
         "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n"
         "Se a tabela atualizada ficar muito extensa (muitos registros ou muitas colunas), use a entrega em etapas ('paginacao') garantindo que todos os registros devidos sejam entregues ao longo das etapas.\n\n"
         f"{bloco_img}"
+        f"{aviso_recorte}"
         f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
         f"PEDIDO DO USUÁRIO AGORA:\n{pedido.strip()}\n\n"
         f"ESTADO REAL ATUAL (JSON):\n```json\n{json.dumps(estado_real, ensure_ascii=False)}\n```\n\n"
@@ -4489,10 +4541,41 @@ def renderizar_app_principal() -> None:
         if aba_alt is not None:
             with aba_alt:
                 st.caption("A IA receberá o **Estado Real Atual** da tabela/gráfico e tudo o que você mudou manualmente (`changelog_usuario`).")
+
+                colunas_est_alt = est_at.get("colunas") or []
+                dados_est_alt = est_at.get("dados") or []
+                cand_cols_recorte = [
+                    c["key"] for c in colunas_est_alt
+                    if c.get("type") in ("text", "date") and len(dados_est_alt) > 0
+                ]
+                col_alvo_rec = next((k for k in cand_cols_recorte if re.search(r"\b(pais|country|estado|cidade|ticker|empresa|time)\b", k, re.IGNORECASE)), (cand_cols_recorte[0] if cand_cols_recorte else ""))
+
+                filtro_recorte_tupla: Optional[Tuple[str, str]] = None
+                if col_alvo_rec and len(dados_est_alt) > 20:
+                    valores_unicos_ent = sorted({str(r.get(col_alvo_rec, "")).strip() for r in dados_est_alt if str(r.get(col_alvo_rec, "")).strip()})
+                    if len(valores_unicos_ent) > 1:
+                        c_esc1, c_esc2 = st.columns([1.6, 2.4], vertical_alignment="bottom")
+                        c_esc1.markdown(f"🎯 **Escopo do envio:**")
+                        opcoes_recorte = ["(Tabela inteira)"] + valores_unicos_ent
+                        idx_padrao_rec = 0
+                        val_graf_at = (st.session_state.get("config_grafico") or {}).get("entidade_valor")
+                        if val_graf_at and val_graf_at in opcoes_recorte:
+                            idx_padrao_rec = opcoes_recorte.index(val_graf_at)
+                        sel_rec = c_esc2.selectbox(
+                            f"Enviar para a IA apenas os dados de:",
+                            options=opcoes_recorte,
+                            index=idx_padrao_rec,
+                            key="sel_recorte_escopo_ia",
+                            help="Selecione um país específico (ex: Estados Unidos) para enviar apenas as 32 linhas dele no prompt. O Estúdio mescla a resposta de volta na tabela sem mexer nos outros países!",
+                        )
+                        if sel_rec != "(Tabela inteira)":
+                            filtro_recorte_tupla = (col_alvo_rec, sel_rec)
+                            st.caption(f"⚡ **Prompt ultracompacto ativo:** A IA receberá apenas os registros de **{sel_rec}** (~32 linhas em vez de 6.240!).")
+
                 pedido_alt = st.text_area(
                     "Peça à IA para adicionar colunas, incluir novas informações ou ajustar tabela/gráfico...",
                     value=st.session_state.get("ultimo_pedido_ia", ""),
-                    placeholder="Ex: Adicione uma coluna com o PIB per capita de cada país, inclua também Chile e Uruguai, e ajuste o gráfico para barras + linha.",
+                    placeholder="Ex: Preencha os dados de resultado primário e nominal que faltam para os Estados Unidos.",
                     height=85,
                     key="ta_pedido_alteracao_ia",
                 )
@@ -4518,12 +4601,15 @@ def renderizar_app_principal() -> None:
                         else "Revise e aprimore os dados atuais mantendo todas as colunas e registros."
                     ),
                     tem_imagens=bool(imgs_alt),
+                    filtro_entidade=filtro_recorte_tupla,
                 )
+                qtd_est_env = len([r for r in dados_est_alt if str(r.get(filtro_recorte_tupla[0], "")).strip().lower() == filtro_recorte_tupla[1].strip().lower()]) if filtro_recorte_tupla else max(5, len(dados_est_alt))
+                tema_btn = f"Alteração: {filtro_recorte_tupla[1]}" if filtro_recorte_tupla else f"Alteração: {est_at.get('titulo', '')}"
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_alt,
                     modo_envio="continuar",
-                    tema_resumo=f"Alteração: {est_at.get('titulo', '')}",
-                    qtd_estimada=max(5, len(est_at.get("dados") or [])),
+                    tema_resumo=tema_btn,
+                    qtd_estimada=max(5, qtd_est_env),
                     imagens=imgs_alt,
                 )
 
