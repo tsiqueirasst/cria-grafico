@@ -3752,26 +3752,6 @@ def renderizar_estudio_grafico() -> None:
 
         eh_painel_lateral = bool(cfg.get("modo_expandido") and cfg.get("posicao_controles_exp") == "Ao lado")
 
-        # Seletor rápido de País/Entidade para séries históricas multi-país (ex.: FMI/Banco Mundial)
-        ent_col_at = cfg.get("entidade_coluna") or ""
-        if not ent_col_at and len(df_fonte) > 45:
-            cand_ent = next((c["key"] for c in colunas if c.get("type") == "text" and c["key"] != cfg.get("eixo_x") and df_fonte[c["key"]].nunique() > 1 and df_fonte[c["key"]].nunique() < len(df_fonte)), "")
-            if cand_ent and cfg.get("eixo_x") in df_fonte.columns and df_fonte[cfg["eixo_x"]].nunique() < len(df_fonte):
-                ent_col_at = cand_ent
-        if ent_col_at and ent_col_at in df_fonte.columns:
-            op_ents = ["(Todos)"] + sorted({str(v) for v in df_fonte[ent_col_at].dropna().tolist() if str(v).strip()})
-            ent_val_at = cfg.get("entidade_valor") or "(Todos)"
-            if ent_val_at not in op_ents:
-                ent_val_at = "Brasil" if "Brasil" in op_ents else (op_ents[1] if len(op_ents) > 1 else "(Todos)")
-            ent_sel_top = st.selectbox(
-                f"🌍 Selecionar {col_map.get(ent_col_at, {}).get('label', ent_col_at)} para visualizar a série no gráfico",
-                options=op_ents,
-                index=op_ents.index(ent_val_at) if ent_val_at in op_ents else 0,
-                key=f"graf_ent_val_top_{gseq}",
-            )
-            cfg["entidade_coluna"] = ent_col_at
-            cfg["entidade_valor"] = "" if ent_sel_top == "(Todos)" else ent_sel_top
-
         def _renderizar_controles_grafico() -> None:
             # ==================================================================
             # 📌 BLOCO 1: EIXO X (Categorias / Tempo & Agrupamento)
@@ -4085,6 +4065,26 @@ def renderizar_estudio_grafico() -> None:
                 at1, at2 = st.columns(2)
                 cfg["mostrar_rotulos"] = at1.toggle("🏷️ Rótulos nos dados", value=bool(cfg.get("mostrar_rotulos")), key=f"graf_rot_{gseq}")
                 cfg["modo_rolagem_celular"] = at2.toggle("👆 Rolagem Celular", value=bool(cfg.get("modo_rolagem_celular")), key=f"graf_mobile_scroll_{gseq}")
+
+            # Seletor rápido de País/Entidade abaixo de 'Título, Top N, Dimensões & Aparência'
+            ent_col_at = cfg.get("entidade_coluna") or ""
+            if not ent_col_at and len(df_fonte) > 45:
+                cand_ent = next((c["key"] for c in colunas if c.get("type") == "text" and c["key"] != cfg.get("eixo_x") and df_fonte[c["key"]].nunique() > 1 and df_fonte[c["key"]].nunique() < len(df_fonte)), "")
+                if cand_ent and cfg.get("eixo_x") in df_fonte.columns and df_fonte[cfg["eixo_x"]].nunique() < len(df_fonte):
+                    ent_col_at = cand_ent
+            if ent_col_at and ent_col_at in df_fonte.columns:
+                op_ents = ["(Todos)"] + sorted({str(v) for v in df_fonte[ent_col_at].dropna().tolist() if str(v).strip()})
+                ent_val_at = cfg.get("entidade_valor") or "(Todos)"
+                if ent_val_at not in op_ents:
+                    ent_val_at = "Brasil" if "Brasil" in op_ents else (op_ents[1] if len(op_ents) > 1 else "(Todos)")
+                ent_sel_top = st.selectbox(
+                    f"🌍 Selecionar {col_map.get(ent_col_at, {}).get('label', ent_col_at)} para visualizar a série no gráfico",
+                    options=op_ents,
+                    index=op_ents.index(ent_val_at) if ent_val_at in op_ents else 0,
+                    key=f"graf_ent_val_top_{gseq}",
+                )
+                cfg["entidade_coluna"] = ent_col_at
+                cfg["entidade_valor"] = "" if ent_sel_top == "(Todos)" else ent_sel_top
 
         def _renderizar_area_grafico() -> None:
             fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
