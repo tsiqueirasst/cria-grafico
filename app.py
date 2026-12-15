@@ -3688,7 +3688,9 @@ def renderizar_estudio_grafico() -> None:
     st.markdown('<div style="height: 10px;"></div>', unsafe_allow_html=True)
     with st.expander("📈 Estúdio de Gráficos Personalizável — clique para minimizar/maximizar", expanded=True):
         visoes_alt = (est.get("sugestoes") or {}).get("visoes_alternativas") or []
-        btn_cols = st.columns(min(4, max(1, len(visoes_alt) + 1)))
+        vis_validas = [v for v in visoes_alt[:3] if isinstance(v, dict)]
+        qtd_btns_topo = 2 + len(vis_validas)
+        btn_cols = st.columns(qtd_btns_topo, vertical_alignment="center")
         with btn_cols[0]:
             if st.button("↺ Restaurar Padrão da IA", use_container_width=True, key=f"btn_restaurar_graf_ia_{gseq}"):
                 salvar_snapshot_undo("Antes de restaurar padrão da IA", config_override=cfg_antes_snap)
@@ -3698,53 +3700,28 @@ def renderizar_estudio_grafico() -> None:
                 registrar_changelog("Restaurou o gráfico padrão sugerido pela IA")
                 st.rerun()
 
-        for idx_v, vis in enumerate(visoes_alt[:3]):
-            if isinstance(vis, dict):
-                nome_v = vis.get("nome") or f"Visão {idx_v + 1}"
-                with btn_cols[(idx_v + 1) % len(btn_cols)]:
-                    if st.button(f"✨ {nome_v}", use_container_width=True, key=f"btn_vis_alt_{idx_v}_{gseq}"):
-                        salvar_snapshot_undo(f"Antes de aplicar visão '{nome_v}'", config_override=cfg_antes_snap)
-                        novo_cfg = dict(cfg)
-                        if vis.get("eixo_x") in col_keys:
-                            novo_cfg["eixo_x"] = vis["eixo_x"]
-                        if isinstance(vis.get("series"), list):
-                            s_ok = [s for s in vis["series"] if isinstance(s, dict) and s.get("coluna") in col_keys]
-                            if s_ok:
-                                novo_cfg["series"] = s_ok
-                        if vis.get("escala"):
-                            novo_cfg["escala"] = vis["escala"]
-                        novo_cfg["titulo_grafico"] = vis.get("titulo_grafico") or f"{est.get('titulo')} — {nome_v}"
-                        st.session_state["config_grafico"] = novo_cfg
-                        _limpar_widgets_estado_estudio(apenas_grafico=True)
-                        st.session_state["_graf_wseq"] = wseq + 1
-                        registrar_changelog(f"Aplicou visão alternativa '{nome_v}' no gráfico")
-                        st.rerun()
+        for idx_v, vis in enumerate(vis_validas):
+            nome_v = vis.get("nome") or f"Visão {idx_v + 1}"
+            with btn_cols[idx_v + 1]:
+                if st.button(f"✨ {nome_v}", use_container_width=True, key=f"btn_vis_alt_{idx_v}_{gseq}"):
+                    salvar_snapshot_undo(f"Antes de aplicar visão '{nome_v}'", config_override=cfg_antes_snap)
+                    novo_cfg = dict(cfg)
+                    if vis.get("eixo_x") in col_keys:
+                        novo_cfg["eixo_x"] = vis["eixo_x"]
+                    if isinstance(vis.get("series"), list):
+                        s_ok = [s for s in vis["series"] if isinstance(s, dict) and s.get("coluna") in col_keys]
+                        if s_ok:
+                            novo_cfg["series"] = s_ok
+                    if vis.get("escala"):
+                        novo_cfg["escala"] = vis["escala"]
+                    novo_cfg["titulo_grafico"] = vis.get("titulo_grafico") or f"{est.get('titulo')} — {nome_v}"
+                    st.session_state["config_grafico"] = novo_cfg
+                    _limpar_widgets_estado_estudio(apenas_grafico=True)
+                    st.session_state["_graf_wseq"] = wseq + 1
+                    registrar_changelog(f"Aplicou visão alternativa '{nome_v}' no gráfico")
+                    st.rerun()
 
-        exp_c1, exp_c2, exp_c_undo = st.columns([1.8, 1.5, 0.9], vertical_alignment="center")
-        ph_undo_graf = exp_c_undo.empty()
-        modo_exp_novo = exp_c1.toggle(
-            "⛶ Expandir Gráfico + Controles (Tela Cheia)",
-            value=bool(cfg.get("modo_expandido")),
-            key=f"graf_exp_{gseq}",
-            help="Expande a área do gráfico para a largura total do monitor mantendo todos os controles abaixo/ao lado.",
-        )
-        if modo_exp_novo != bool(cfg.get("modo_expandido")):
-            cfg["modo_expandido"] = modo_exp_novo
-            st.session_state["config_grafico"] = cfg
-            st.rerun()
-
-        if cfg.get("modo_expandido"):
-            pos_exp_novo = exp_c2.radio(
-                "Posição dos controles no modo expandido",
-                options=["Acima", "Ao lado"],
-                index=0 if cfg.get("posicao_controles_exp", "Acima") != "Ao lado" else 1,
-                horizontal=True,
-                key=f"graf_pos_exp_{gseq}",
-            )
-            if pos_exp_novo != cfg.get("posicao_controles_exp", "Acima"):
-                cfg["posicao_controles_exp"] = pos_exp_novo
-                st.session_state["config_grafico"] = cfg
-                st.rerun()
+        ph_undo_graf = btn_cols[-1].empty()
 
         df_fonte = st.session_state.get("_df_filtrado_cache")
         if df_fonte is None or not isinstance(df_fonte, pd.DataFrame):
@@ -4127,6 +4104,57 @@ def renderizar_estudio_grafico() -> None:
             for av in avisos:
                 st.info(av)
 
+            raw_title_txt = str(getattr(fig.layout.title, "text", "") or "")
+            if "<br>" in raw_title_txt:
+                p_tit, p_sub = raw_title_txt.split("<br>", 1)
+                p_sub = re.sub(r"<[^>]+>", "", p_sub).strip()
+            else:
+                p_tit = re.sub(r"<[^>]+>", "", raw_title_txt).strip()
+                p_sub = ""
+            esc_html = lambda s: str(s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+            hdr_c1, hdr_c2 = st.columns([2.15, 1.85], vertical_alignment="center")
+            with hdr_c1:
+                st.markdown(
+                    f'<div style="line-height:1.25;margin:4px 0 6px 0;">'
+                    f'<div style="font-size:1.08rem;font-weight:700;color:#F8FAFC;">{esc_html(p_tit)}</div>'
+                    + (f'<div style="font-size:0.78rem;color:#94A3B8;margin-top:2px;">{esc_html(p_sub)}</div>' if p_sub else "")
+                    + '</div>',
+                    unsafe_allow_html=True,
+                )
+            with hdr_c2:
+                if cfg.get("modo_expandido"):
+                    ex1, ex2 = st.columns([1.05, 1.0], vertical_alignment="center")
+                else:
+                    ex1 = st.container()
+                    ex2 = None
+                modo_exp_novo = ex1.toggle(
+                    "⛶ Expandir Gráfico + Controles (Tela Cheia)",
+                    value=bool(cfg.get("modo_expandido")),
+                    key=f"graf_exp_{gseq}",
+                    help="Expande a área do gráfico para a largura total do monitor mantendo todos os controles abaixo/ao lado.",
+                )
+                if modo_exp_novo != bool(cfg.get("modo_expandido")):
+                    cfg["modo_expandido"] = modo_exp_novo
+                    st.session_state["config_grafico"] = cfg
+                    st.rerun()
+                if ex2 is not None:
+                    pos_exp_novo = ex2.radio(
+                        "Posição dos controles",
+                        options=["Acima", "Ao lado"],
+                        index=0 if cfg.get("posicao_controles_exp", "Acima") != "Ao lado" else 1,
+                        horizontal=True,
+                        key=f"graf_pos_exp_{gseq}",
+                    )
+                    if pos_exp_novo != cfg.get("posicao_controles_exp", "Acima"):
+                        cfg["posicao_controles_exp"] = pos_exp_novo
+                        st.session_state["config_grafico"] = cfg
+                        st.rerun()
+
+            saved_title_layout = fig.layout.title.to_plotly_json() if fig.layout.title else None
+            saved_margin_t = fig.layout.margin.t if (fig.layout.margin and fig.layout.margin.t is not None) else 80
+            fig.update_layout(title=None, margin=dict(t=max(46, int(saved_margin_t) - 44)))
+
             larg_px = int(cfg.get("largura") or 0)
             if bool(cfg.get("auto_dimensoes")) and getattr(fig.layout, "width", None):
                 larg_px = int(fig.layout.width)
@@ -4143,6 +4171,8 @@ def renderizar_estudio_grafico() -> None:
                     },
                 )
 
+            if saved_title_layout is not None:
+                fig.update_layout(title=saved_title_layout, margin=dict(t=saved_margin_t))
             html_graf = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
             st.download_button(
                 "🌐 Baixar Gráfico Interativo (.html)",
