@@ -4544,33 +4544,47 @@ def renderizar_app_principal() -> None:
 
                 colunas_est_alt = est_at.get("colunas") or []
                 dados_est_alt = est_at.get("dados") or []
-                cand_cols_recorte = [
-                    c["key"] for c in colunas_est_alt
-                    if c.get("type") in ("text", "date") and len(dados_est_alt) > 0
-                ]
-                col_alvo_rec = next((k for k in cand_cols_recorte if re.search(r"\b(pais|country|estado|cidade|ticker|empresa|time)\b", k, re.IGNORECASE)), (cand_cols_recorte[0] if cand_cols_recorte else ""))
+                col_map_alt = {c["key"]: c for c in colunas_est_alt if c.get("key")}
+                keys_todas_alt = [c["key"] for c in colunas_est_alt if c.get("key")]
 
                 filtro_recorte_tupla: Optional[Tuple[str, str]] = None
-                if col_alvo_rec and len(dados_est_alt) > 20:
-                    valores_unicos_ent = sorted({str(r.get(col_alvo_rec, "")).strip() for r in dados_est_alt if str(r.get(col_alvo_rec, "")).strip()})
-                    if len(valores_unicos_ent) > 1:
-                        c_esc1, c_esc2 = st.columns([1.6, 2.4], vertical_alignment="bottom")
-                        c_esc1.markdown(f"🎯 **Escopo do envio:**")
-                        opcoes_recorte = ["(Tabela inteira)"] + valores_unicos_ent
-                        idx_padrao_rec = 0
-                        val_graf_at = (st.session_state.get("config_grafico") or {}).get("entidade_valor")
-                        if val_graf_at and val_graf_at in opcoes_recorte:
-                            idx_padrao_rec = opcoes_recorte.index(val_graf_at)
-                        sel_rec = c_esc2.selectbox(
-                            f"Enviar para a IA apenas os dados de:",
-                            options=opcoes_recorte,
-                            index=idx_padrao_rec,
-                            key="sel_recorte_escopo_ia",
-                            help="Selecione um país específico (ex: Estados Unidos) para enviar apenas as 32 linhas dele no prompt. O Estúdio mescla a resposta de volta na tabela sem mexer nos outros países!",
-                        )
-                        if sel_rec != "(Tabela inteira)":
-                            filtro_recorte_tupla = (col_alvo_rec, sel_rec)
-                            st.caption(f"⚡ **Prompt ultracompacto ativo:** A IA receberá apenas os registros de **{sel_rec}** (~32 linhas em vez de 6.240!).")
+                if keys_todas_alt and len(dados_est_alt) > 0:
+                    # Por padrão usa a 1ª coluna da tabela; se o usuário já tiver uma coluna de entidade no gráfico usa ela
+                    idx_col_def = 0
+                    col_ent_cfg = (st.session_state.get("config_grafico") or {}).get("entidade_coluna")
+                    if col_ent_cfg and col_ent_cfg in keys_todas_alt:
+                        idx_col_def = keys_todas_alt.index(col_ent_cfg)
+
+                    c_esc_col, c_esc_val = st.columns([1.6, 2.4], vertical_alignment="bottom")
+                    col_escopo_sel = c_esc_col.selectbox(
+                        "🎯 Filtrar escopo pela coluna:",
+                        options=keys_todas_alt,
+                        index=idx_col_def,
+                        format_func=lambda k: col_map_alt.get(k, {}).get("label", k),
+                        key="sel_col_escopo_alt_ia",
+                        help="Escolha a coluna base (geralmente a 1ª coluna, ex: País, Empresa, Produto ou Categoria) para enviar somente as linhas desejadas para a IA.",
+                    )
+
+                    valores_unicos_col = sorted({str(r.get(col_escopo_sel, "")).strip() for r in dados_est_alt if str(r.get(col_escopo_sel, "")).strip() != ""})
+                    opcoes_recorte = ["(Tabela inteira)"] + valores_unicos_col
+
+                    idx_val_def = 0
+                    val_graf_at = (st.session_state.get("config_grafico") or {}).get("entidade_valor")
+                    if val_graf_at and val_graf_at in opcoes_recorte:
+                        idx_val_def = opcoes_recorte.index(val_graf_at)
+
+                    sel_rec = c_esc_val.selectbox(
+                        "Enviar para a IA apenas os dados de:",
+                        options=opcoes_recorte,
+                        index=idx_val_def,
+                        key=f"sel_val_escopo_alt_{col_escopo_sel}",
+                        help="Escolha '(Tabela inteira)' para enviar todos os dados ou selecione um item/linha específica para enviar um prompt leve e focado. O Estúdio mescla os dados atualizados de volta na tabela sem mexer nas outras linhas!",
+                    )
+
+                    if sel_rec != "(Tabela inteira)":
+                        filtro_recorte_tupla = (col_escopo_sel, sel_rec)
+                        qtd_sub = len([r for r in dados_est_alt if str(r.get(col_escopo_sel, "")).strip().lower() == sel_rec.strip().lower()])
+                        st.caption(f"⚡ **Prompt compacto ativo:** A IA receberá apenas {qtd_sub} registro(s) onde **{col_map_alt.get(col_escopo_sel, {}).get('label', col_escopo_sel)} = {sel_rec}** (em vez de todos os {len(dados_est_alt)} registros da tabela!).")
 
                 pedido_alt = st.text_area(
                     "Peça à IA para adicionar colunas, incluir novas informações ou ajustar tabela/gráfico...",
