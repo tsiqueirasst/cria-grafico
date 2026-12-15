@@ -4739,7 +4739,27 @@ def renderizar_app_principal() -> None:
                     eh_lote_seq = bool(isinstance(obj_parsed, dict) and est_existente and etapa_p > 1 and not obj_parsed.get("colunas"))
 
                     salvar_snapshot_undo("Antes de carregar novos dados da IA")
-                    if eh_lote_seq:
+                    
+                    # Detecta se é um recorte parcial sendo aplicado sobre uma tabela já existente maior
+                    qtd_novos = len(obj_parsed.get("dados", [])) if isinstance(obj_parsed, dict) else (len(obj_parsed) if isinstance(obj_parsed, list) else 0)
+                    qtd_existente = len(est_existente.get("dados", [])) if est_existente else 0
+                    
+                    chaves_id = identificar_chaves_identidade(est_existente.get("colunas", [])) if est_existente else []
+                    novos_dados_raw = obj_parsed.get("dados", []) if isinstance(obj_parsed, dict) else (obj_parsed if isinstance(obj_parsed, list) else [])
+                    
+                    tem_chave_comum = False
+                    if est_existente and chaves_id and novos_dados_raw:
+                        sig_existentes = {"|".join(str(r.get(k, "")).strip().lower() for k in chaves_id) for r in est_existente.get("dados", []) if isinstance(r, dict)}
+                        for r_n in novos_dados_raw:
+                            if isinstance(r_n, dict) and "|".join(str(r_n.get(k, "")).strip().lower() for k in chaves_id) in sig_existentes:
+                                tem_chave_comum = True
+                                break
+
+                    eh_recorte_parcial = bool(
+                        est_existente and qtd_existente > 0 and tem_chave_comum and (qtd_novos < qtd_existente)
+                    )
+
+                    if eh_lote_seq or eh_recorte_parcial:
                         est_merged, qtd_add = mesclar_lote_estudio(est_existente, obj_parsed)
                         aplicar_estrutura_estudio(
                             est_merged,
@@ -4747,8 +4767,8 @@ def renderizar_app_principal() -> None:
                             limpar_changelog=False,
                             incrementar_seq=True,
                         )
-                        msg_ok = f"Etapa {etapa_p} anexada (+{qtd_add} registros; total {len(est_merged['dados'])})!"
-                        st.toast(msg_ok, icon="📦")
+                        msg_ok = f"Registros mesclados com sucesso ({qtd_add} atualizados/anexados; total {len(est_merged['dados'])} registros)!"
+                        st.toast(msg_ok, icon="🔄")
                     else:
                         est_norm = normalizar_payload_estudio(obj_parsed)
                         aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
