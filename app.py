@@ -3897,9 +3897,10 @@ def renderizar_estudio_grafico() -> None:
 
         ph_undo_graf = btn_cols[-1].empty()
 
-        df_fonte = st.session_state.get("_df_filtrado_cache")
-        if df_fonte is None or not isinstance(df_fonte, pd.DataFrame):
-            df_fonte = pd.DataFrame(est.get("dados") or [])
+        df_fonte = pd.DataFrame(est.get("dados") or [])
+        for ck_f in col_keys:
+            if ck_f not in df_fonte.columns:
+                df_fonte[ck_f] = None
 
         eh_painel_lateral = bool(cfg.get("modo_expandido") and cfg.get("posicao_controles_exp") == "Ao lado")
 
