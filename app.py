@@ -1183,7 +1183,12 @@ def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Dict[str, Any])
     if not isinstance(novos_raw, list):
         novos_raw = []
 
-    colunas_base = list(estudio_base.get("colunas") or [])
+    colunas_base = [dict(c) for c in (estudio_base.get("colunas") or []) if isinstance(c, dict)]
+    keys_base = {c.get("key") for c in colunas_base if c.get("key")}
+    for c_novo in (lote_obj.get("colunas") or []):
+        if isinstance(c_novo, dict) and c_novo.get("key") and c_novo.get("key") not in keys_base:
+            colunas_base.append(dict(c_novo))
+            keys_base.add(c_novo.get("key"))
     dados_atuais = [dict(r) for r in (estudio_base.get("dados") or []) if isinstance(r, dict)]
     lote_norm = normalizar_payload_estudio({
         "colunas": colunas_base,
@@ -1653,14 +1658,14 @@ CONTRATO_SCHEMA_PROMPT = """
 REGRAS DE FORMATO OBRIGATÓRIAS:
 1. Retorne EXCLUSIVAMENTE um bloco JSON válido dentro de ```json ... ``` (sem texto explicativo fora do JSON).
 2. Não use comentários // ou /* */, não use NaN/Infinity (use null), não deixe vírgulas sobrando no fim.
-3. REGRA DE ENTREGA EM ETAPAS (OTIMIZADA PARA MENOS ETAPAS E ZERO CORTE):
+3. REGRA DE ENTREGA EM ETAPAS (OTIMIZADA PARA PESQUISA WEB SEM ESTOURO DE TOKENS):
    - Use chaves ("key") bem curtas (ex.: "pais", "ano", "res_prim", "res_nom", "juros", "juros_real") e nomes completos em "label". Compacte cada item de "dados" em 1 linha sem espaços extras e use null para indisponíveis.
-   - Capacidade segura por resposta: ~35.000 a 50.000 caracteres (~12.000 a 18.000 tokens, bem abaixo do limite de 65.536 tokens).
-   - Se o pedido completo tiver até ~150 registros (com até ~8 colunas) ou ~90 registros (com 9+ colunas), retorne TUDO de uma vez na Etapa 1 com "paginacao": { "etapa_atual": 1, "total_etapas_estimado": 1, "tem_mais": false }.
-   - PROIBIDO RECUSAR OU ENVIAR AVISO DE LIMITAÇÃO: Mesmo que o pedido exija centenas/milhares de registros (ex.: todos os países do mundo × vários anos de série histórica), NUNCA devolva um JSON explicando limitação e NUNCA reduza para 1 país só:
-     * Divida em lotes GRANDES E SEGUROS de ~150 a 250 registros por etapa (ex.: 5 a 8 países completos por etapa em séries de ~30 anos, mantendo a resposta abaixo de ~50.000 caracteres para não cortar no meio).
-     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true, "total_etapas_estimado" realista com lotes de ~5–8 países, e "proximo_recorte" indicando o próximo bloco de países).
-     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com o próximo lote de ~150 a 250 registros inéditos usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false somente quando concluir todos os países/itens). Não repita "colunas", "sugestoes" nem registros já enviados.
+   - Para pedidos simples (sem múltiplos países × dezenas de anos em busca web), retorne até ~120 registros de uma vez na Etapa 1 com "paginacao": { "etapa_atual": 1, "total_etapas_estimado": 1, "tem_mais": false }.
+   - PROIBIDO RECUSAR OU ENVIAR AVISO DE LIMITAÇÃO: Mesmo que o pedido exija muitos países × muitos anos de série histórica, NUNCA devolva aviso de limitação e NUNCA pesquise 5+ países de 30 anos em uma única resposta (pois excesso de buscas Google Search na mesma rodada estoura o limite de tokens/tempo do modelo):
+     * Em SÉRIES HISTÓRICAS com múltiplos países/entidades e pesquisa na web, divida em lotes RÁPIDOS E LEVES de **1 a 2 países/entidades completos por etapa** (~30 a 70 registros por etapa, evitando excesso de chamadas de busca por turno).
+     * Em tabelas sem série histórica longa, use lotes de ~80 a 120 registros por etapa.
+     * Nesta Etapa 1, retorne o JSON completo e fechado (com "titulo", "resumo_contexto", "data_referencia", "fontes", "colunas", "dados" contendo o Lote 1, "sugestoes" e "paginacao" com "tem_mais": true, "total_etapas_estimado" realista para lotes de 1–2 países, e "proximo_recorte" indicando os próximos 1–2 países).
+     * Quando o próximo pedido solicitar a Etapa 2, 3, etc., retorne EXCLUSIVAMENTE um bloco ```json ... ``` válido contendo apenas "dados" (com os próximos 1–2 países inéditos usando exatamente as mesmas chaves de "colunas" da Etapa 1) e "paginacao" atualizada ("tem_mais": false somente quando concluir todos os países/itens). Não repita "colunas", "sugestoes" nem registros já enviados.
 4. REGRA DE MOEDA PADRÃO E ESCALA:
    - Para colunas do tipo "currency", utilize o Real brasileiro ("R$") como moeda padrão, salvo quando o pedido do usuário especificar explicitamente outra moeda (ex.: US$, EUR).
    - Sempre que possível, informe os valores numéricos completos na unidade base com `"unidade": "R$"` (ou `"US$"`, `"hab"`, etc.), para que o aplicativo abrevie automaticamente cada valor em `tri`, `bi`, `mi` ou `mil` conforme o tamanho do número.
@@ -1832,19 +1837,33 @@ def montar_prompt_alteracao(
     else:
         dados_envio = dados_completos
 
+    dados_prompt = dados_envio
+    resumo_dados_omitidos = None
+    if not recorte_ativo and len(dados_envio) > 80:
+        dados_prompt = dados_envio[:35]
+        col_ent_p = (cfg_graf.get("entidade_coluna") or (est.get("colunas") or [{}])[0].get("key") or "")
+        ents_existentes = sorted({str(r.get(col_ent_p, "")).strip() for r in dados_envio if isinstance(r, dict) and str(r.get(col_ent_p, "")).strip()}) if col_ent_p else []
+        resumo_dados_omitidos = {
+            "total_registros_atuais": len(dados_envio),
+            "exibindo_amostra_inicial": len(dados_prompt),
+            "entidades_ja_presentes": ents_existentes[:60],
+        }
+
     estado_real = {
         "titulo": est.get("titulo"),
         "resumo_contexto": est.get("resumo_contexto"),
         "data_referencia": est.get("data_referencia"),
         "fontes": est.get("fontes"),
         "colunas": est.get("colunas"),
-        "dados": dados_envio,
+        "dados": dados_prompt,
         "estado_interface": {
             "ordenacao": ord_at,
             "filtros_ativos": filtros_at,
             "config_grafico_atual": cfg_graf,
         },
     }
+    if resumo_dados_omitidos:
+        estado_real["resumo_tabela_completa"] = resumo_dados_omitidos
 
     changelog_txt = (
         "\n".join(f"- {item}" for item in changelog)
@@ -1868,6 +1887,14 @@ def montar_prompt_alteracao(
 
     bloco_hist = _formatar_instrucao_serie_historica(serie_historica_cfg, eh_alteracao=True)
     bloco_hist_sec = f"{bloco_hist}\n" if bloco_hist else ""
+    regra_incremental = (
+        "MODO INCREMENTAL (RECOMENDADO AO ADICIONAR NOVOS PAÍSES/ITENS): "
+        "Se o pedido apenas ADICIONA novos países/entidades ou novos períodos sem precisar alterar ou excluir os registros que já existem no ESTADO REAL ATUAL, "
+        "adicione `\"mesclar_com_atual\": true` na raiz do JSON e retorne em `\"dados\"` EXCLUSIVAMENTE os novos registros inéditos "
+        "(divididos em lotes leves de 1 a 2 países por etapa via `\"paginacao\"` se for série histórica), sem repetir os registros já existentes no aplicativo.\n\n"
+        if not recorte_ativo
+        else ""
+    )
 
     return (
         "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
@@ -1876,6 +1903,7 @@ def montar_prompt_alteracao(
         "O usuário editou o projeto diretamente no aplicativo. "
         "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n"
         "Se a tabela atualizada ficar muito extensa (muitos registros ou muitas colunas), use a entrega em etapas ('paginacao') garantindo que todos os registros devidos sejam entregues ao longo das etapas.\n\n"
+        f"{regra_incremental}"
         f"{bloco_img}"
         f"{aviso_recorte}"
         f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
@@ -1923,7 +1951,31 @@ def renderizar_ponte_tampermonkey(
         "imagens": imgs_validas,
     }
     json_seguro = json.dumps(payload_bridge, ensure_ascii=False).replace("</", "<\\/")
-    url_ai = "https://aistudio.google.com/prompts/new_chat?model=gemini-4-hydrogen#tm_estudio_auto=1"
+    modelos_ai = [
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen (Padrão)"),
+        ("gemini-3.8-flash", "Gemini 3.8 Flash (Estável p/ séries longas e busca web)"),
+        ("gemini-4-neon", "Gemini 4 Neon"),
+        ("gemini-4-carbon", "Gemini 4 Carbon"),
+        ("", "Padrão do AI Studio (sem fixar modelo)"),
+    ]
+    cods_modelo = [m[0] for m in modelos_ai]
+    nomes_modelo = {m[0]: m[1] for m in modelos_ai}
+    mod_atual = st.session_state.get("ai_studio_modelo", "gemini-4-hydrogen")
+    idx_mod = cods_modelo.index(mod_atual) if mod_atual in cods_modelo else 0
+    modelo_sel = st.selectbox(
+        "Modelo no Google AI Studio",
+        options=cods_modelo,
+        index=idx_mod,
+        format_func=lambda c: nomes_modelo.get(c, c),
+        key=f"sel_modelo_ai_{modo_envio}",
+        help="Se o Gemini 4 Hydrogen demorar ou der erro de limite de tokens durante buscas na web, troque para o Gemini 3.8 Flash.",
+    )
+    st.session_state["ai_studio_modelo"] = modelo_sel
+    url_ai = (
+        f"https://aistudio.google.com/prompts/new_chat?model={modelo_sel}#tm_estudio_auto=1"
+        if modelo_sel
+        else "https://aistudio.google.com/prompts/new_chat#tm_estudio_auto=1"
+    )
 
     suf_img = f" ({len(imgs_validas)} img)" if imgs_validas else ""
     label_btn = (
@@ -4796,8 +4848,11 @@ def renderizar_app_principal() -> None:
                     eh_recorte_parcial = bool(
                         est_existente and qtd_existente > 0 and tem_chave_comum and (qtd_novos < qtd_existente)
                     )
+                    eh_mescla_explicita = bool(
+                        isinstance(obj_parsed, dict) and est_existente and obj_parsed.get("mesclar_com_atual") is True
+                    )
 
-                    if eh_lote_seq or eh_recorte_parcial:
+                    if eh_lote_seq or eh_recorte_parcial or eh_mescla_explicita:
                         est_merged, qtd_add = mesclar_lote_estudio(est_existente, obj_parsed)
                         aplicar_estrutura_estudio(
                             est_merged,
