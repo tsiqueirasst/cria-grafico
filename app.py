@@ -44,18 +44,22 @@ CSS_GLOBAL = """
     html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], .block-container {
         overflow-anchor: none !important;
     }
-    [data-testid="stMain"] {
-        overflow-y: auto !important;
-        overflow-x: hidden !important;
-    }
     [data-testid="stMainBlockContainer"],
     .block-container {
         padding-top: 1.2rem;
-        padding-bottom: 6rem;
+        padding-bottom: 8rem !important;
         max-width: 1440px;
         overflow: visible !important;
         height: auto !important;
         max-height: none !important;
+    }
+    div[data-testid="stElementContainer"]:has(> iframe[height="0"]),
+    div[data-testid="stElementContainer"]:has(iframe[height="0"]) {
+        height: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
     }
     .cg-header-card {
         background: linear-gradient(180deg, rgba(13, 27, 62, 0.95), rgba(8, 16, 36, 0.96));
@@ -5719,6 +5723,115 @@ def renderizar_app_principal() -> None:
 # ==============================================================================
 # 11. PONTO DE ENTRADA
 # ==============================================================================
+def instalar_destravamento_scroll_expanders() -> None:
+    """Garante que nenhum st.expander (<details>) fique com altura/overflow travado após expandir/minimizar."""
+    html_guard = """
+    <script>
+    (function () {
+      try {
+        var pWin = window.parent;
+        var pDoc = pWin && pWin.document;
+        if (!pWin || !pDoc) return;
+
+        function destravarExpander(det) {
+          if (!det) return;
+          try {
+            if (typeof det.getAnimations === "function") {
+              det.getAnimations().forEach(function (anim) {
+                try {
+                  if (anim && anim.playState !== "idle") anim.cancel();
+                } catch (_) {}
+              });
+            }
+          } catch (_) {}
+          if (det.open) {
+            ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
+              try { det.style.removeProperty(prop); } catch (_) {}
+            });
+            var inner = det.querySelector('[data-testid="stExpanderDetails"]');
+            if (inner) {
+              try {
+                if (typeof inner.getAnimations === "function") {
+                  inner.getAnimations().forEach(function (anim) {
+                    try { if (anim && anim.playState !== "idle") anim.cancel(); } catch (_) {}
+                  });
+                }
+              } catch (_) {}
+              ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
+                try { inner.style.removeProperty(prop); } catch (_) {}
+              });
+            }
+          }
+        }
+
+        function varrerTodosExpanders() {
+          var mudou = false;
+          var lista = pDoc.querySelectorAll('div[data-testid="stExpander"] > details');
+          lista.forEach(function (det) {
+            var stH = det.style && det.style.height;
+            var stOv = det.style && det.style.overflow;
+            var hasAnim = false;
+            try { hasAnim = typeof det.getAnimations === "function" && det.getAnimations().length > 0; } catch (_) {}
+            if (det.open && (stH || stOv === "hidden" || stOv === "clip" || hasAnim)) {
+              destravarExpander(det);
+              mudou = true;
+            }
+          });
+          if (mudou) {
+            try { pWin.dispatchEvent(new Event("resize")); } catch (_) {}
+          }
+        }
+
+        if (!pWin.__cgExpanderScrollGuard) {
+          pWin.__cgExpanderScrollGuard = true;
+          var timerId = null;
+          function agendarLimpeza(atrasoMs) {
+            if (timerId) pWin.clearTimeout(timerId);
+            timerId = pWin.setTimeout(varrerTodosExpanders, atrasoMs);
+          }
+
+          pDoc.addEventListener("toggle", function (ev) {
+            var t = ev && ev.target;
+            if (t && t.tagName === "DETAILS") {
+              pWin.setTimeout(function () { destravarExpander(t); }, 60);
+              pWin.setTimeout(function () { destravarExpander(t); }, 280);
+              pWin.setTimeout(varrerTodosExpanders, 480);
+            }
+          }, true);
+
+          pDoc.addEventListener("click", function (ev) {
+            var tgt = ev && ev.target;
+            if (tgt && tgt.closest && tgt.closest('div[data-testid="stExpander"] > details > summary')) {
+              agendarLimpeza(320);
+              pWin.setTimeout(varrerTodosExpanders, 600);
+            }
+          }, true);
+
+          var obs = new pWin.MutationObserver(function (muts) {
+            for (var i = 0; i < muts.length; i++) {
+              var m = muts[i];
+              if (m.target && m.target.tagName === "DETAILS" && m.target.open) {
+                agendarLimpeza(320);
+                break;
+              }
+              if (m.type === "childList" && m.addedNodes && m.addedNodes.length) {
+                agendarLimpeza(200);
+                break;
+              }
+            }
+          });
+          obs.observe(pDoc.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "style"] });
+        }
+
+        pWin.setTimeout(varrerTodosExpanders, 120);
+        pWin.setTimeout(varrerTodosExpanders, 450);
+      } catch (_) {}
+    })();
+    </script>
+    """
+    components.html(html_guard, height=0)
+
+
 def main() -> None:
     inicializar_estado()
     processar_retorno_oauth()
@@ -5730,6 +5843,8 @@ def main() -> None:
         renderizar_tela_login()
     else:
         renderizar_app_principal()
+
+    instalar_destravamento_scroll_expanders()
 
 
 if __name__ == "__main__":
