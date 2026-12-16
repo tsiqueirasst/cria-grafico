@@ -1723,6 +1723,63 @@ Dica para SÉRIES HISTÓRICAS (evolução por ano/mês/data): ordene cronologica
 
 
 def montar_prompt_criacao(
+def _formatar_instrucao_serie_historica(
+    serie_historica_cfg: Optional[Dict[str, Any]],
+    eh_alteracao: bool = False,
+) -> str:
+    if not isinstance(serie_historica_cfg, dict) or not serie_historica_cfg.get("ativo"):
+        return ""
+    p_ini = str(serie_historica_cfg.get("inicio") or "").strip()
+    p_fim = str(serie_historica_cfg.get("fim") or "").strip()
+    freq = str(serie_historica_cfg.get("periodicidade") or "Anual").strip()
+    sinal_b = bool(serie_historica_cfg.get("colorir_por_sinal", True))
+    faixa_txt = f" de {p_ini} até {p_fim}" if (p_ini and p_fim) else (f" a partir de {p_ini}" if p_ini else "")
+    acao_txt = (
+        "Atualize ou expanda os dados do projeto atual para uma série temporal completa"
+        if eh_alteracao
+        else "Monte uma série temporal completa"
+    )
+    extra_alt = (
+        " Se a tabela atual ainda não possuir coluna temporal (ex.: 'ano' ou 'periodo'), adicione-a em 'colunas', "
+        "expanda os registros por período preservando os indicadores/entidades existentes e configure-a como 'eixo_x' em 'sugestoes.grafico_padrao' "
+        "(preenchendo 'entidade_coluna'/'entidade_valor' se houver múltiplas entidades por período)."
+        if eh_alteracao
+        else ""
+    )
+    return (
+        f"MODO SÉRIE HISTÓRICA OBRIGATÓRIO: {acao_txt}{faixa_txt} (periodicidade: {freq}), "
+        f"com cada linha representando um período em ordem cronológica crescente (do mais antigo ao mais recente). "
+        f"Use uma coluna temporal limpa (ex.: 'ano' ou 'periodo') como eixo_x, ordene por ela em ordem 'asc', "
+        f"defina 'mostrar_todos_x': false se houver mais de 20 períodos, use 'Eixo Duplo' se cruzar indicadores de escalas diferentes"
+        + (", e ative 'colorir_por_sinal': true na série de barras para destacar positivo em verde e negativo em vermelho." if sinal_b else ".")
+        + extra_alt
+        + "\n"
+    )
+
+
+def _renderizar_controles_serie_historica(sufixo_key: str) -> Optional[Dict[str, Any]]:
+    modo_hist = st.toggle(
+        "📅 Modo Série Histórica (Evolução no tempo: ex. 1995 a 2026)",
+        value=False,
+        key=f"tgl_serie_historica_{sufixo_key}",
+        help="Ativa instruções específicas para a IA puxar a série temporal em ordem cronológica, com eixo duplo e barras verde/vermelho por sinal quando aplicável.",
+    )
+    if not modo_hist:
+        return None
+    hc1, hc2, hc3, hc4 = st.columns([1, 1, 1.2, 1.5], vertical_alignment="bottom")
+    hist_ini = hc1.text_input("Início", value="1995", placeholder="Ex: 1995", key=f"inp_hist_ini_{sufixo_key}")
+    hist_fim = hc2.text_input("Fim", value="2026", placeholder="Ex: 2026", key=f"inp_hist_fim_{sufixo_key}")
+    hist_freq = hc3.selectbox("Periodicidade", ["Anual", "Mensal", "Trimestral", "Automática"], key=f"sel_hist_freq_{sufixo_key}")
+    hist_sinal = hc4.checkbox("Barras Verde ≥ 0 / Vermelho < 0", value=True, key=f"chk_hist_sinal_{sufixo_key}")
+    return {
+        "ativo": True,
+        "inicio": hist_ini,
+        "fim": hist_fim,
+        "periodicidade": hist_freq,
+        "colorir_por_sinal": hist_sinal,
+    }
+
+
     tema: str,
     qtd_itens: int = 0,
     tem_imagens: bool = False,
@@ -1739,21 +1796,7 @@ def montar_prompt_criacao(
         if tem_imagens
         else ""
     )
-    bloco_hist = ""
-    if isinstance(serie_historica_cfg, dict) and serie_historica_cfg.get("ativo"):
-        p_ini = str(serie_historica_cfg.get("inicio") or "").strip()
-        p_fim = str(serie_historica_cfg.get("fim") or "").strip()
-        freq = str(serie_historica_cfg.get("periodicidade") or "Anual").strip()
-        sinal_b = bool(serie_historica_cfg.get("colorir_por_sinal", True))
-        faixa_txt = f" de {p_ini} até {p_fim}" if (p_ini and p_fim) else (f" a partir de {p_ini}" if p_ini else "")
-        bloco_hist = (
-            f"MODO SÉRIE HISTÓRICA OBRIGATÓRIO: Monte uma série temporal completa{faixa_txt} (periodicidade: {freq}), "
-            f"com cada linha representando um período em ordem cronológica crescente (do mais antigo ao mais recente). "
-            f"Use uma coluna temporal limpa (ex.: 'ano' ou 'periodo') como eixo_x, ordene por ela em ordem 'asc', "
-            f"defina 'mostrar_todos_x': false se houver mais de 20 períodos, use 'Eixo Duplo' se cruzar indicadores de escalas diferentes"
-            + (", e ative 'colorir_por_sinal': true na série de barras para destacar positivo em verde e negativo em vermelho." if sinal_b else ".")
-            + "\n"
-        )
+    bloco_hist = _formatar_instrucao_serie_historica(serie_historica_cfg, eh_alteracao=False)
     return (
         f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
         f"TEMA / OBJETIVO DO GRÁFICO: {tema_clean}\n"
@@ -1768,6 +1811,7 @@ def montar_prompt_alteracao(
     pedido: str,
     tem_imagens: bool = False,
     filtro_entidade: Optional[Tuple[str, str]] = None,
+    serie_historica_cfg: Optional[Dict[str, Any]] = None,
 ) -> str:
     est = st.session_state.get("estudio_atual") or {}
     changelog = st.session_state.get("changelog_usuario") or []
@@ -1822,6 +1866,9 @@ def montar_prompt_alteracao(
     else:
         aviso_recorte = ""
 
+    bloco_hist = _formatar_instrucao_serie_historica(serie_historica_cfg, eh_alteracao=True)
+    bloco_hist_sec = f"{bloco_hist}\n" if bloco_hist else ""
+
     return (
         "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
         "ATENÇÃO — REGRA ABSOLUTA DE SINCRONIZAÇÃO:\n"
@@ -1833,6 +1880,7 @@ def montar_prompt_alteracao(
         f"{aviso_recorte}"
         f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
         f"PEDIDO DO USUÁRIO AGORA:\n{pedido.strip()}\n\n"
+        f"{bloco_hist_sec}"
         f"ESTADO REAL ATUAL (JSON):\n```json\n{json.dumps(estado_real, ensure_ascii=False)}\n```\n\n"
         f"{CONTRATO_SCHEMA_PROMPT}"
     )
@@ -4594,6 +4642,7 @@ def renderizar_app_principal() -> None:
                     key="ta_pedido_alteracao_ia",
                 )
                 st.session_state["ultimo_pedido_ia"] = pedido_alt
+                serie_hist_cfg_alt = _renderizar_controles_serie_historica("alt")
                 if st.session_state.get("changelog_usuario"):
                     with st.expander(f"📝 Alterações manuais rastreadas ({len(st.session_state['changelog_usuario'])})"):
                         for ch in st.session_state["changelog_usuario"]:
@@ -4608,16 +4657,24 @@ def renderizar_app_principal() -> None:
                         st.session_state["_ia_imgs_alt"] = res_img_alt["images"]
                 imgs_alt = st.session_state.get("_ia_imgs_alt") or []
 
-                prompt_alt = montar_prompt_alteracao(
-                    pedido_alt or (
-                        "Analise a(s) imagem(ns) anexada(s) e aplique as atualizações necessárias no projeto atual."
-                        if imgs_alt
+                pedido_fallback = (
+                    "Analise a(s) imagem(ns) anexada(s) e aplique as atualizações necessárias no projeto atual."
+                    if imgs_alt
+                    else (
+                        "Expanda ou atualize o projeto atual para o formato de série histórica conforme a configuração definida, preservando os indicadores existentes."
+                        if serie_hist_cfg_alt
                         else "Revise e aprimore os dados atuais mantendo todas as colunas e registros."
-                    ),
+                    )
+                )
+                prompt_alt = montar_prompt_alteracao(
+                    pedido_alt.strip() or pedido_fallback,
                     tem_imagens=bool(imgs_alt),
                     filtro_entidade=filtro_recorte_tupla,
+                    serie_historica_cfg=serie_hist_cfg_alt,
                 )
                 qtd_est_env = len([r for r in dados_est_alt if str(r.get(filtro_recorte_tupla[0], "")).strip().lower() == filtro_recorte_tupla[1].strip().lower()]) if filtro_recorte_tupla else max(5, len(dados_est_alt))
+                if serie_hist_cfg_alt:
+                    qtd_est_env = max(25, qtd_est_env)
                 tema_btn = f"Alteração: {filtro_recorte_tupla[1]}" if filtro_recorte_tupla else f"Alteração: {est_at.get('titulo', '')}"
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_alt,
@@ -4646,26 +4703,7 @@ def renderizar_app_principal() -> None:
             )
             st.session_state["ultimo_tema_ia"] = tema_novo
 
-            modo_hist = st.toggle(
-                "📅 Modo Série Histórica (Evolução no tempo: ex. 1995 a 2026)",
-                value=False,
-                key="tgl_serie_historica_novo",
-                help="Ativa instruções específicas para a IA puxar a série temporal em ordem cronológica, com eixo duplo e barras verde/vermelho por sinal quando aplicável.",
-            )
-            serie_hist_cfg = None
-            if modo_hist:
-                hc1, hc2, hc3, hc4 = st.columns([1, 1, 1.2, 1.5], vertical_alignment="bottom")
-                hist_ini = hc1.text_input("Início", value="1995", placeholder="Ex: 1995", key="inp_hist_ini")
-                hist_fim = hc2.text_input("Fim", value="2026", placeholder="Ex: 2026", key="inp_hist_fim")
-                hist_freq = hc3.selectbox("Periodicidade", ["Anual", "Mensal", "Trimestral", "Automática"], key="sel_hist_freq")
-                hist_sinal = hc4.checkbox("Barras Verde ≥ 0 / Vermelho < 0", value=True, key="chk_hist_sinal")
-                serie_hist_cfg = {
-                    "ativo": True,
-                    "inicio": hist_ini,
-                    "fim": hist_fim,
-                    "periodicidade": hist_freq,
-                    "colorir_por_sinal": hist_sinal,
-                }
+            serie_hist_cfg = _renderizar_controles_serie_historica("novo")
 
             if _cg_image_paste_comp is not None:
                 res_img_novo = _cg_image_paste_comp(
