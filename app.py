@@ -44,10 +44,18 @@ CSS_GLOBAL = """
     html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], .block-container {
         overflow-anchor: none !important;
     }
+    [data-testid="stMain"] {
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+    }
+    [data-testid="stMainBlockContainer"],
     .block-container {
         padding-top: 1.2rem;
         padding-bottom: 6rem;
         max-width: 1440px;
+        overflow: visible !important;
+        height: auto !important;
+        max-height: none !important;
     }
     .cg-header-card {
         background: linear-gradient(180deg, rgba(13, 27, 62, 0.95), rgba(8, 16, 36, 0.96));
@@ -110,7 +118,7 @@ CSS_GLOBAL = """
         overflow-x: auto !important;
         overflow-y: hidden !important;
     }
-    /* Blocos (st.expander) no estilo azul translúcido com brilho sutil */
+    /* Blocos (st.expander) no estilo azul translúcido com brilho sutil (sem overflow:clip para nunca travar rolagem) */
     div[data-testid="stExpander"] {
         border: 1px solid rgba(59, 130, 246, 0.48) !important;
         border-radius: 14px !important;
@@ -119,16 +127,24 @@ CSS_GLOBAL = """
             radial-gradient(ellipse 56% 42% at 82% 72%, rgba(14, 116, 144, 0.14), transparent 70%),
             linear-gradient(180deg, rgba(11, 22, 48, 0.96), rgba(7, 13, 30, 0.98)) !important;
         box-shadow: 0 10px 30px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(147, 197, 253, 0.10);
-        overflow: clip;
+        overflow: visible !important;
+        height: auto !important;
+        max-height: none !important;
     }
-    div[data-testid="stExpander"] > details {
+    div[data-testid="stExpander"] > details,
+    div[data-testid="stExpander"] > details > div,
+    div[data-testid="stExpander"] [data-testid="stExpanderDetails"] {
         border: none !important;
         background: transparent !important;
+        overflow: visible !important;
+        height: auto !important;
+        max-height: none !important;
     }
     div[data-testid="stExpander"] > details > summary {
         display: flex !important;
         align-items: center !important;
         background: linear-gradient(180deg, rgba(15, 33, 74, 0.92), rgba(10, 22, 50, 0.95)) !important;
+        border-radius: 13px !important;
         padding: 0.72rem 1rem !important;
         min-height: 46px;
         transition: background 0.15s ease;
@@ -137,6 +153,7 @@ CSS_GLOBAL = """
         background: linear-gradient(180deg, rgba(22, 46, 102, 0.96), rgba(14, 30, 68, 0.96)) !important;
     }
     div[data-testid="stExpander"] > details[open] > summary {
+        border-radius: 13px 13px 0 0 !important;
         border-bottom: 1px solid rgba(59, 130, 246, 0.28) !important;
     }
     div[data-testid="stExpander"] > details > summary > :last-child {
@@ -163,7 +180,11 @@ CSS_GLOBAL = """
     div[data-testid="stExpander"] div[data-testid="stExpander"] > details > summary {
         min-height: 38px !important;
         padding: 0.46rem 1rem !important;
+        border-radius: 9px !important;
         background: linear-gradient(180deg, rgba(14, 30, 68, 0.90), rgba(9, 20, 46, 0.94)) !important;
+    }
+    div[data-testid="stExpander"] div[data-testid="stExpander"] > details[open] > summary {
+        border-radius: 9px 9px 0 0 !important;
     }
     div[data-testid="stExpander"] div[data-testid="stExpander"] > details > summary [data-testid="stMarkdownContainer"] p {
         font-size: 0.91rem !important;
@@ -328,13 +349,14 @@ CSS_GLOBAL = """
         color: #38BDF8 !important;
     }
     /* Cards pílula para opções de aplicação da IA e Ordem da tabela (st.radio) */
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"],
-    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] {
-        gap: 8px !important;
+    div[class*="st-key-rad_modo_ia_"] div[data-testid="stRadio"] > div,
+    div[class*="st-key-sel_ord_dir_"] div[data-testid="stRadio"] > div {
+        display: flex !important;
         flex-wrap: wrap !important;
+        gap: 8px !important;
     }
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label,
-    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label {
+    div[class*="st-key-rad_modo_ia_"] label:has(input[type="radio"]),
+    div[class*="st-key-sel_ord_dir_"] label:has(input[type="radio"]) {
         background: linear-gradient(180deg, rgba(19, 32, 62, 0.72), rgba(12, 22, 46, 0.86)) !important;
         border: 1px solid rgba(96, 165, 250, 0.28) !important;
         border-radius: 10px !important;
@@ -343,28 +365,28 @@ CSS_GLOBAL = """
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 8px rgba(2, 6, 23, 0.24);
         transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease !important;
     }
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label:hover,
-    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label:hover {
+    div[class*="st-key-rad_modo_ia_"] label:has(input[type="radio"]):hover,
+    div[class*="st-key-sel_ord_dir_"] label:has(input[type="radio"]):hover {
         border-color: rgba(56, 189, 248, 0.48) !important;
     }
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label:has(input:checked) {
+    div[class*="st-key-rad_modo_ia_"] label:has(input[type="radio"]:checked) {
         background: linear-gradient(180deg, rgba(28, 62, 130, 0.56), rgba(14, 34, 82, 0.78)) !important;
         border: 1.5px solid rgba(56, 189, 248, 0.78) !important;
         box-shadow: 0 0 16px rgba(56, 189, 248, 0.24), inset 0 1px 0 rgba(191, 219, 254, 0.18) !important;
     }
-    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label:has(input:checked) {
+    div[class*="st-key-sel_ord_dir_"] label:has(input[type="radio"]:checked) {
         background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(90deg, #0EA5E9 0%, #2563EB 100%) !important;
         border: 1px solid rgba(125, 211, 252, 0.74) !important;
         box-shadow: 0 3px 16px rgba(14, 165, 233, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
     }
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label p,
-    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label p {
+    div[class*="st-key-rad_modo_ia_"] label:has(input[type="radio"]) p,
+    div[class*="st-key-sel_ord_dir_"] label:has(input[type="radio"]) p {
         color: #CBD5E1 !important;
         font-size: 0.88rem !important;
         font-weight: 500 !important;
     }
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label:has(input:checked) p,
-    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label:has(input:checked) p {
+    div[class*="st-key-rad_modo_ia_"] label:has(input[type="radio"]:checked) p,
+    div[class*="st-key-sel_ord_dir_"] label:has(input[type="radio"]:checked) p {
         color: #FFFFFF !important;
         font-weight: 600 !important;
     }
