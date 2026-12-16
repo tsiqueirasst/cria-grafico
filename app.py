@@ -1,4 +1,5 @@
 import hashlib
+import inspect
 import io
 import json
 import math
@@ -1497,6 +1498,7 @@ def inicializar_estado() -> None:
         "_ia_imgs_alt": [],
         "_ia_imgs_novo": [],
         "_ia_img_reset_seq": 1,
+        "_ia_expander_aberto": None,
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1513,6 +1515,22 @@ def _limpar_widgets_estado_estudio(apenas_grafico: bool = False) -> None:
     for k in list(st.session_state.keys()):
         if k.startswith(prefixos):
             st.session_state.pop(k, None)
+
+
+_EXP_PARAMS_IA = inspect.signature(st.expander).parameters
+_SUPORTA_KEY_EXPANDER_IA = ("key" in _EXP_PARAMS_IA) and ("on_change" in _EXP_PARAMS_IA)
+
+
+def _manter_expander_ia_aberto() -> None:
+    st.session_state["_ia_expander_aberto"] = True
+    if "exp_ia_principal" in st.session_state:
+        st.session_state["exp_ia_principal"] = True
+
+
+def _definir_expander_ia(aberto: bool) -> None:
+    st.session_state["_ia_expander_aberto"] = aberto
+    if "exp_ia_principal" in st.session_state:
+        st.session_state["exp_ia_principal"] = aberto
 
 
 def executar_novo_projeto_zero() -> None:
@@ -1541,6 +1559,7 @@ def executar_novo_projeto_zero() -> None:
     st.session_state.pop("_df_filtrado_cache", None)
     st.session_state.pop("ta_estudio_json", None)
     _limpar_widgets_estado_estudio(apenas_grafico=False)
+    _definir_expander_ia(True)
     st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
     st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
 
@@ -1625,6 +1644,7 @@ def aplicar_estrutura_estudio(
         st.session_state["changelog_usuario"] = []
     if incrementar_seq:
         _limpar_widgets_estado_estudio(apenas_grafico=False)
+        _definir_expander_ia(False)
         st.session_state.pop("_df_filtrado_cache", None)
         st.session_state["bridge_seq"] = st.session_state.get("bridge_seq", 1) + 1
         st.session_state["_graf_wseq"] = st.session_state.get("_graf_wseq", 1) + 1
@@ -1766,15 +1786,16 @@ def _renderizar_controles_serie_historica(sufixo_key: str) -> Optional[Dict[str,
         "📅 Modo Série Histórica (Evolução no tempo: ex. 1995 a 2026)",
         value=False,
         key=f"tgl_serie_historica_{sufixo_key}",
+        on_change=_manter_expander_ia_aberto,
         help="Ativa instruções específicas para a IA puxar a série temporal em ordem cronológica, com eixo duplo e barras verde/vermelho por sinal quando aplicável.",
     )
     if not modo_hist:
         return None
     hc1, hc2, hc3, hc4 = st.columns([1, 1, 1.2, 1.5], vertical_alignment="bottom")
-    hist_ini = hc1.text_input("Início", value="1995", placeholder="Ex: 1995", key=f"inp_hist_ini_{sufixo_key}")
-    hist_fim = hc2.text_input("Fim", value="2026", placeholder="Ex: 2026", key=f"inp_hist_fim_{sufixo_key}")
-    hist_freq = hc3.selectbox("Periodicidade", ["Anual", "Mensal", "Trimestral", "Automática"], key=f"sel_hist_freq_{sufixo_key}")
-    hist_sinal = hc4.checkbox("Barras Verde ≥ 0 / Vermelho < 0", value=True, key=f"chk_hist_sinal_{sufixo_key}")
+    hist_ini = hc1.text_input("Início", value="1995", placeholder="Ex: 1995", key=f"inp_hist_ini_{sufixo_key}", on_change=_manter_expander_ia_aberto)
+    hist_fim = hc2.text_input("Fim", value="2026", placeholder="Ex: 2026", key=f"inp_hist_fim_{sufixo_key}", on_change=_manter_expander_ia_aberto)
+    hist_freq = hc3.selectbox("Periodicidade", ["Anual", "Mensal", "Trimestral", "Automática"], key=f"sel_hist_freq_{sufixo_key}", on_change=_manter_expander_ia_aberto)
+    hist_sinal = hc4.checkbox("Barras Verde ≥ 0 / Vermelho < 0", value=True, key=f"chk_hist_sinal_{sufixo_key}", on_change=_manter_expander_ia_aberto)
     return {
         "ativo": True,
         "inicio": hist_ini,
@@ -1968,6 +1989,7 @@ def renderizar_ponte_tampermonkey(
         index=idx_mod,
         format_func=lambda c: nomes_modelo.get(c, c),
         key=f"sel_modelo_ai_{modo_envio}",
+        on_change=_manter_expander_ia_aberto,
         help="Se o Gemini 4 Hydrogen demorar ou der erro de limite de tokens durante buscas na web, troque para o Gemini 3.8 Flash.",
     )
     st.session_state["ai_studio_modelo"] = modelo_sel
@@ -4630,7 +4652,24 @@ def renderizar_app_principal() -> None:
                         st.session_state["mostrar_renomear_proj"] = False
                         st.rerun()
 
-    with st.expander("🤖 Criar com IA / Pedir Alterações (Google AI Studio + Tampermonkey)", expanded=not bool(st.session_state.get("estudio_atual"))):
+    _exp_ia_default = st.session_state.get("_ia_expander_aberto")
+    if _exp_ia_default is None:
+        _exp_ia_default = not bool(st.session_state.get("estudio_atual"))
+        st.session_state["_ia_expander_aberto"] = _exp_ia_default
+
+    _exp_ia_kwargs: Dict[str, Any] = {}
+    if _SUPORTA_KEY_EXPANDER_IA:
+        def _ao_alternar_exp_ia() -> None:
+            st.session_state["_ia_expander_aberto"] = bool(st.session_state.get("exp_ia_principal"))
+
+        _exp_ia_kwargs["key"] = "exp_ia_principal"
+        _exp_ia_kwargs["on_change"] = _ao_alternar_exp_ia
+        if "exp_ia_principal" not in st.session_state:
+            _exp_ia_kwargs["expanded"] = bool(_exp_ia_default)
+    else:
+        _exp_ia_kwargs["expanded"] = bool(_exp_ia_default)
+
+    with st.expander("🤖 Criar com IA / Pedir Alterações (Google AI Studio + Tampermonkey)", **_exp_ia_kwargs):
         est_at = st.session_state.get("estudio_atual")
         if est_at:
             aba_alt, aba_novo, aba_import = st.tabs(["🔄 Pedir Alteração no Projeto Atual", "✨ Criar Novo Tema do Zero", "📥 Importar Backup (.json)"])
@@ -4662,6 +4701,7 @@ def renderizar_app_principal() -> None:
                         index=idx_col_def,
                         format_func=lambda k: col_map_alt.get(k, {}).get("label", k),
                         key="sel_col_escopo_alt_ia",
+                        on_change=_manter_expander_ia_aberto,
                         help="Escolha a coluna base (geralmente a 1ª coluna, ex: País, Empresa, Produto ou Categoria) para enviar somente as linhas desejadas para a IA.",
                     )
 
@@ -4678,6 +4718,7 @@ def renderizar_app_principal() -> None:
                         options=opcoes_recorte,
                         index=idx_val_def,
                         key=f"sel_val_escopo_alt_{col_escopo_sel}",
+                        on_change=_manter_expander_ia_aberto,
                         help="Escolha '(Tabela inteira)' para enviar todos os dados ou selecione um item/linha específica para enviar um prompt leve e focado. O Estúdio mescla os dados atualizados de volta na tabela sem mexer nas outras linhas!",
                     )
 
@@ -4692,6 +4733,7 @@ def renderizar_app_principal() -> None:
                     placeholder="Ex: Preencha os dados de resultado primário e nominal que faltam para os Estados Unidos.",
                     height=85,
                     key="ta_pedido_alteracao_ia",
+                    on_change=_manter_expander_ia_aberto,
                 )
                 st.session_state["ultimo_pedido_ia"] = pedido_alt
                 serie_hist_cfg_alt = _renderizar_controles_serie_historica("alt")
@@ -4743,6 +4785,7 @@ def renderizar_app_principal() -> None:
                 value=st.session_state.get("ultimo_tema_ia", ""),
                 placeholder="Ex: Brasil: resultado fiscal primário (% PIB) e taxa Selic (% a.a.) ao longo do tempo (1995 a 2026)",
                 key="inp_tema_novo_ia",
+                on_change=_manter_expander_ia_aberto,
             )
             qtd_reg = c_t2.number_input(
                 "Qtd. registros (0 = todos)",
@@ -4751,6 +4794,7 @@ def renderizar_app_principal() -> None:
                 value=0,
                 step=1,
                 key="inp_qtd_novo_ia",
+                on_change=_manter_expander_ia_aberto,
                 help="Digite a quantidade desejada ou deixe 0 para trazer todos os registros relevantes.",
             )
             st.session_state["ultimo_tema_ia"] = tema_novo
@@ -4816,8 +4860,9 @@ def renderizar_app_principal() -> None:
             placeholder="Estúdio de Gráficos: o Tampermonkey cola o JSON aqui automaticamente (ou cole manualmente no celular)...",
             height=105,
             key="ta_estudio_json",
+            on_change=_manter_expander_ia_aberto,
         )
-        if st.button("Carregar no Estúdio de Gráficos", type="primary", use_container_width=True, key="btn_carregar_estudio"):
+        if st.button("Carregar no Estúdio de Gráficos", type="primary", use_container_width=True, key="btn_carregar_estudio", on_click=_manter_expander_ia_aberto):
             obj_parsed, err_msg = reparar_e_parsear_json(json_colado)
             if err_msg or obj_parsed is None:
                 st.error(err_msg or "JSON inválido.")
