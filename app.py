@@ -1178,8 +1178,13 @@ def identificar_chaves_identidade(colunas: List[Dict[str, Any]]) -> List[str]:
     return chaves_id if chaves_id else (keys_todas[:2] if len(keys_todas) >= 2 else keys_todas)
 
 
-def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Any) -> Tuple[Dict[str, Any], int]:
     """Mescla ou anexa registros com suporte a atualização inteligente por chave composta (ex.: pais + ano)."""
+    if isinstance(lote_obj, list):
+        lote_obj = {"dados": lote_obj}
+    if not isinstance(lote_obj, dict):
+        lote_obj = {}
+
     novos_raw = lote_obj.get("dados")
     if not isinstance(novos_raw, list):
         novos_raw = []
@@ -1225,7 +1230,15 @@ def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Dict[str, Any])
             adicionados_ou_atualizados += 1
 
     combinado = dict(estudio_base)
+    combinado["colunas"] = colunas_base
     combinado["dados"] = dados_atuais
+    fontes_base = list(estudio_base.get("fontes") or [])
+    novas_fontes = lote_obj.get("fontes")
+    if isinstance(novas_fontes, list):
+        for f_n in novas_fontes:
+            if f_n and str(f_n) not in fontes_base:
+                fontes_base.append(str(f_n))
+    combinado["fontes"] = fontes_base
     return normalizar_payload_estudio(combinado), adicionados_ou_atualizados
 
 
@@ -1499,6 +1512,7 @@ def inicializar_estado() -> None:
         "_ia_imgs_novo": [],
         "_ia_img_reset_seq": 1,
         "_ia_expander_aberto": None,
+        "modo_aplicacao_ia": "adicionar",
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -1533,6 +1547,28 @@ def _definir_expander_ia(aberto: bool) -> None:
         st.session_state["_sync_exp_ia_principal"] = aberto
 
 
+_OPCOES_MODO_CARGA_IA = [
+    "➕ Adicionar à tabela atual (Padrão)",
+    "♻️ Substituir toda a tabela atual",
+]
+
+
+def _ao_mudar_modo_ia_alt() -> None:
+    _manter_expander_ia_aberto()
+    val_sel = str(st.session_state.get("rad_modo_ia_alt") or "")
+    modo = "substituir" if val_sel.startswith("♻️") else "adicionar"
+    st.session_state["modo_aplicacao_ia"] = modo
+    st.session_state["_sync_rad_modo_ia_load"] = _OPCOES_MODO_CARGA_IA[1 if modo == "substituir" else 0]
+
+
+def _ao_mudar_modo_ia_load() -> None:
+    _manter_expander_ia_aberto()
+    val_sel = str(st.session_state.get("rad_modo_ia_load") or "")
+    modo = "substituir" if val_sel.startswith("♻️") else "adicionar"
+    st.session_state["modo_aplicacao_ia"] = modo
+    st.session_state["_sync_rad_modo_ia_alt"] = _OPCOES_MODO_CARGA_IA[1 if modo == "substituir" else 0]
+
+
 def executar_novo_projeto_zero() -> None:
     salvar_snapshot_undo("Antes de iniciar novo projeto do zero")
     st.session_state["estudio_atual"] = None
@@ -1556,6 +1592,11 @@ def executar_novo_projeto_zero() -> None:
     st.session_state["_ia_imgs_alt"] = []
     st.session_state["_ia_imgs_novo"] = []
     st.session_state["_ia_img_reset_seq"] = st.session_state.get("_ia_img_reset_seq", 1) + 1
+    st.session_state["modo_aplicacao_ia"] = "adicionar"
+    st.session_state.pop("_sync_rad_modo_ia_alt", None)
+    st.session_state.pop("_sync_rad_modo_ia_load", None)
+    st.session_state.pop("rad_modo_ia_alt", None)
+    st.session_state.pop("rad_modo_ia_load", None)
     st.session_state.pop("_df_filtrado_cache", None)
     st.session_state.pop("ta_estudio_json", None)
     _limpar_widgets_estado_estudio(apenas_grafico=False)
@@ -1838,6 +1879,7 @@ def montar_prompt_alteracao(
     tem_imagens: bool = False,
     filtro_entidade: Optional[Tuple[str, str]] = None,
     serie_historica_cfg: Optional[Dict[str, Any]] = None,
+    modo_aplicacao: str = "adicionar",
 ) -> str:
     est = st.session_state.get("estudio_atual") or {}
     changelog = st.session_state.get("changelog_usuario") or []
@@ -1899,23 +1941,30 @@ def montar_prompt_alteracao(
 
     if recorte_ativo:
         aviso_recorte = (
-            f"RECORTE DE ESCOPO ATIVO ({col_recorte} = \"{val_recorte}\"):\n"
-            f"O ESTADO REAL ATUAL abaixo contém EXCLUSIVAMENTE os {len(dados_envio)} registros de \"{val_recorte}\" para manter o prompt enxuto e rápido. "
-            f"Retorne EXCLUSIVAMENTE os registros atualizados deste recorte (eles serão mesclados automaticamente no Estúdio com os demais {len(dados_completos) - len(dados_envio)} registros dos outros países sem perder nada).\n\n"
+            f"REFERÊNCIA DE ESCOPO SELECIONADO ({col_recorte} = \"{val_recorte}\"):\n"
+            f"O ESTADO REAL ATUAL abaixo mostra os {len(dados_envio)} registros de \"{val_recorte}\" como referência de estrutura e colunas para manter o prompt enxuto. "
+            f"Os demais {len(dados_completos) - len(dados_envio)} registros dos outros itens/países já estão salvos no Estúdio.\n\n"
         )
     else:
         aviso_recorte = ""
 
     bloco_hist = _formatar_instrucao_serie_historica(serie_historica_cfg, eh_alteracao=True)
     bloco_hist_sec = f"{bloco_hist}\n" if bloco_hist else ""
-    regra_incremental = (
-        "MODO INCREMENTAL (RECOMENDADO AO ADICIONAR NOVOS PAÍSES/ITENS): "
-        "Se o pedido apenas ADICIONA novos países/entidades ou novos períodos sem precisar alterar ou excluir os registros que já existem no ESTADO REAL ATUAL, "
-        "adicione `\"mesclar_com_atual\": true` na raiz do JSON e retorne em `\"dados\"` EXCLUSIVAMENTE os novos registros inéditos "
-        "(divididos em lotes leves de 1 a 2 países por etapa via `\"paginacao\"` se for série histórica), sem repetir os registros já existentes no aplicativo.\n\n"
-        if not recorte_ativo
-        else ""
-    )
+    if modo_aplicacao == "substituir":
+        regra_incremental = (
+            "MODO SUBSTITUIR TODA A TABELA ATIVO: "
+            "Retorne a tabela COMPLETA final em `\"dados\"` (contendo todos os registros finais desejados, usando `\"paginacao\"` em lotes se for extensa), "
+            "pois o aplicativo substituirá integralmente a tabela atual pelo resultado retornado.\n\n"
+        )
+    else:
+        regra_incremental = (
+            "MODO ADICIONAR À TABELA ATIVO (OBRIGATÓRIO): "
+            "NÃO remova, NÃO substitua e NÃO apague os registros já existentes na tabela atual. "
+            f"O aplicativo vai ADICIONAR / MESCLAR sua resposta aos {len(dados_completos)} registros existentes no Estúdio. "
+            "Inclua obrigatoriamente `\"mesclar_com_atual\": true` na raiz do JSON e retorne em `\"dados\"` EXCLUSIVAMENTE os novos registros/itens/países solicitados "
+            "(ou apenas os registros que precisam ser atualizados), usando exatamente as mesmas chaves de colunas do ESTADO REAL ATUAL "
+            "(divididos em lotes leves de 1 a 2 países por etapa via `\"paginacao\"` se for série histórica), sem repetir nem apagar os demais registros já existentes.\n\n"
+        )
 
     return (
         "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
@@ -4743,6 +4792,20 @@ def renderizar_app_principal() -> None:
                     on_change=_manter_expander_ia_aberto,
                 )
                 st.session_state["ultimo_pedido_ia"] = pedido_alt
+                if "_sync_rad_modo_ia_alt" in st.session_state:
+                    st.session_state["rad_modo_ia_alt"] = st.session_state.pop("_sync_rad_modo_ia_alt")
+                _idx_modo_alt = 0 if st.session_state.get("modo_aplicacao_ia", "adicionar") != "substituir" else 1
+                _rad_alt_kwargs: Dict[str, Any] = {
+                    "options": _OPCOES_MODO_CARGA_IA,
+                    "horizontal": True,
+                    "key": "rad_modo_ia_alt",
+                    "on_change": _ao_mudar_modo_ia_alt,
+                    "help": "Por padrão ('Adicionar'), os novos registros retornados pela IA são mesclados sem apagar a tabela atual. Escolha 'Substituir toda a tabela atual' somente quando quiser trocar todos os dados.",
+                }
+                if "rad_modo_ia_alt" not in st.session_state:
+                    _rad_alt_kwargs["index"] = _idx_modo_alt
+                st.radio("📥 Como aplicar a resposta da IA na tabela:", **_rad_alt_kwargs)
+
                 serie_hist_cfg_alt = _renderizar_controles_serie_historica("alt")
                 if st.session_state.get("changelog_usuario"):
                     with st.expander(f"📝 Alterações manuais rastreadas ({len(st.session_state['changelog_usuario'])})"):
@@ -4772,6 +4835,7 @@ def renderizar_app_principal() -> None:
                     tem_imagens=bool(imgs_alt),
                     filtro_entidade=filtro_recorte_tupla,
                     serie_historica_cfg=serie_hist_cfg_alt,
+                    modo_aplicacao=st.session_state.get("modo_aplicacao_ia", "adicionar"),
                 )
                 qtd_est_env = len([r for r in dados_est_alt if str(r.get(filtro_recorte_tupla[0], "")).strip().lower() == filtro_recorte_tupla[1].strip().lower()]) if filtro_recorte_tupla else max(5, len(dados_est_alt))
                 if serie_hist_cfg_alt:
@@ -4862,6 +4926,21 @@ def renderizar_app_principal() -> None:
         if flash_ai_ok:
             st.success(flash_ai_ok)
 
+        if est_at:
+            if "_sync_rad_modo_ia_load" in st.session_state:
+                st.session_state["rad_modo_ia_load"] = st.session_state.pop("_sync_rad_modo_ia_load")
+            _idx_modo_load = 0 if st.session_state.get("modo_aplicacao_ia", "adicionar") != "substituir" else 1
+            _rad_load_kwargs: Dict[str, Any] = {
+                "options": _OPCOES_MODO_CARGA_IA,
+                "horizontal": True,
+                "key": "rad_modo_ia_load",
+                "on_change": _ao_mudar_modo_ia_load,
+                "help": "Escolha se ao clicar em 'Carregar no Estúdio de Gráficos' os dados do JSON serão adicionados/mesclados à tabela existente (padrão) ou se substituirão toda a tabela.",
+            }
+            if "rad_modo_ia_load" not in st.session_state:
+                _rad_load_kwargs["index"] = _idx_modo_load
+            st.radio("📥 Ação ao carregar JSON na tabela existente:", **_rad_load_kwargs)
+
         json_colado = st.text_area(
             "Cole aqui o JSON do Estúdio de Gráficos",
             placeholder="Estúdio de Gráficos: o Tampermonkey cola o JSON aqui automaticamente (ou cole manualmente no celular)...",
@@ -4879,32 +4958,18 @@ def renderizar_app_principal() -> None:
                     etapa_p = int(pag.get("etapa_atual", 1)) if isinstance(pag, dict) else 1
                     est_existente = st.session_state.get("estudio_atual")
                     eh_lote_seq = bool(isinstance(obj_parsed, dict) and est_existente and etapa_p > 1 and not obj_parsed.get("colunas"))
+                    modo_carga_sel = st.session_state.get("modo_aplicacao_ia", "adicionar")
 
                     salvar_snapshot_undo("Antes de carregar novos dados da IA")
-                    
-                    # Detecta se é um recorte parcial sendo aplicado sobre uma tabela já existente maior
-                    qtd_novos = len(obj_parsed.get("dados", [])) if isinstance(obj_parsed, dict) else (len(obj_parsed) if isinstance(obj_parsed, list) else 0)
-                    qtd_existente = len(est_existente.get("dados", [])) if est_existente else 0
-                    
-                    chaves_id = identificar_chaves_identidade(est_existente.get("colunas", [])) if est_existente else []
-                    novos_dados_raw = obj_parsed.get("dados", []) if isinstance(obj_parsed, dict) else (obj_parsed if isinstance(obj_parsed, list) else [])
-                    
-                    tem_chave_comum = False
-                    if est_existente and chaves_id and novos_dados_raw:
-                        sig_existentes = {"|".join(str(r.get(k, "")).strip().lower() for k in chaves_id) for r in est_existente.get("dados", []) if isinstance(r, dict)}
-                        for r_n in novos_dados_raw:
-                            if isinstance(r_n, dict) and "|".join(str(r_n.get(k, "")).strip().lower() for k in chaves_id) in sig_existentes:
-                                tem_chave_comum = True
-                                break
 
-                    eh_recorte_parcial = bool(
-                        est_existente and qtd_existente > 0 and tem_chave_comum and (qtd_novos < qtd_existente)
-                    )
-                    eh_mescla_explicita = bool(
-                        isinstance(obj_parsed, dict) and est_existente and obj_parsed.get("mesclar_com_atual") is True
+                    deve_mesclar = bool(
+                        est_existente and (
+                            eh_lote_seq
+                            or modo_carga_sel != "substituir"
+                        )
                     )
 
-                    if eh_lote_seq or eh_recorte_parcial or eh_mescla_explicita:
+                    if deve_mesclar:
                         est_merged, qtd_add = mesclar_lote_estudio(est_existente, obj_parsed)
                         aplicar_estrutura_estudio(
                             est_merged,
@@ -4912,12 +4977,12 @@ def renderizar_app_principal() -> None:
                             limpar_changelog=False,
                             incrementar_seq=True,
                         )
-                        msg_ok = f"Registros mesclados com sucesso ({qtd_add} atualizados/anexados; total {len(est_merged['dados'])} registros)!"
-                        st.toast(msg_ok, icon="🔄")
+                        msg_ok = f"Registros adicionados/mesclados com sucesso ({qtd_add} novos/atualizados; total {len(est_merged['dados'])} registros)!"
+                        st.toast(msg_ok, icon="➕")
                     else:
                         est_norm = normalizar_payload_estudio(obj_parsed)
                         aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
-                        msg_ok = f"Dados carregados no Estúdio ({len(est_norm['dados'])} registros)!"
+                        msg_ok = f"Tabela substituída com sucesso ({len(est_norm['dados'])} registros)!" if est_existente else f"Dados carregados no Estúdio ({len(est_norm['dados'])} registros)!"
                         st.toast(msg_ok, icon="🎉")
 
                     if isinstance(pag, dict) and pag.get("tem_mais"):
