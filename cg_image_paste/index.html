@@ -40,6 +40,17 @@
       line-height: 1.4;
     }
     .cg-paste-hint b { color: #38BDF8; }
+    .cg-kbd {
+      display: inline-block;
+      background: rgba(30, 58, 138, 0.55);
+      border: 1px solid rgba(96, 165, 250, 0.42);
+      border-radius: 5px;
+      padding: 1px 6px;
+      color: #E0F2FE;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+    }
     .cg-paste-actions {
       display: inline-flex;
       align-items: center;
@@ -47,20 +58,20 @@
       flex-shrink: 0;
     }
     .cg-btn {
-      border: 1px solid rgba(96, 165, 250, 0.58);
-      background: linear-gradient(180deg, rgba(30, 64, 138, 0.82), rgba(17, 37, 84, 0.94));
-      color: #F8FAFC;
+      border: 1px solid rgba(125, 211, 252, 0.60);
+      background: linear-gradient(180deg, rgba(37, 99, 235, 0.78), rgba(23, 55, 130, 0.94));
+      color: #FFFFFF;
       border-radius: 9px;
       padding: 7px 14px;
       font-size: 12.5px;
       font-weight: 600;
       cursor: pointer;
-      box-shadow: 0 3px 12px rgba(37, 99, 235, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+      box-shadow: 0 3px 14px rgba(37, 99, 235, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.26);
       transition: background 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
     }
     .cg-btn:hover {
-      background: linear-gradient(180deg, rgba(37, 99, 235, 0.90), rgba(29, 78, 216, 0.95));
-      box-shadow: 0 4px 16px rgba(56, 189, 248, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.85), rgba(29, 78, 216, 0.95));
+      box-shadow: 0 4px 18px rgba(56, 189, 248, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.32);
     }
     .cg-btn-clear {
       border-color: rgba(244, 63, 94, 0.45);
@@ -138,7 +149,7 @@
   <div id="pasteBox" class="cg-paste-box" tabindex="0" title="Clique aqui ou na caixa de texto acima e aperte Ctrl+V para colar uma imagem">
     <div class="cg-paste-top">
       <div class="cg-paste-hint">
-        🖼️ <b>Colar imagem (Ctrl+V):</b> copie um print/gráfico/tabela e aperte <b>Ctrl+V</b> (aqui ou na caixa acima), ou arraste/anexe até 4 imagens para a IA analisar.
+        🖼️ <b>Colar imagem (Ctrl+V):</b> copie um print/gráfico/tabela e aperte <kbd class="cg-kbd">Ctrl+V</kbd> (aqui ou na caixa acima), ou arraste/anexe até 4 imagens para a IA analisar.
       </div>
       <div class="cg-paste-actions">
         <button type="button" id="btnPick" class="cg-btn">📁 Anexar</button>
