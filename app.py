@@ -154,10 +154,19 @@ CSS_GLOBAL = """
         color: #F8FAFC !important;
         margin: 0 !important;
     }
-    /* Expanders internos um pouco mais sutis para hierarquia visual limpa */
+    /* Expanders internos um pouco mais sutis e compactos */
     div[data-testid="stExpander"] div[data-testid="stExpander"] {
-        border-color: rgba(59, 130, 246, 0.36) !important;
+        border-color: rgba(59, 130, 246, 0.40) !important;
+        border-radius: 10px !important;
         box-shadow: 0 3px 12px rgba(2, 6, 23, 0.32);
+    }
+    div[data-testid="stExpander"] div[data-testid="stExpander"] > details > summary {
+        min-height: 38px !important;
+        padding: 0.46rem 1rem !important;
+        background: linear-gradient(180deg, rgba(14, 30, 68, 0.90), rgba(9, 20, 46, 0.94)) !important;
+    }
+    div[data-testid="stExpander"] div[data-testid="stExpander"] > details > summary [data-testid="stMarkdownContainer"] p {
+        font-size: 0.91rem !important;
     }
     /* Divisores sutis dentro dos cards */
     div[data-testid="stExpander"] hr {
@@ -273,12 +282,14 @@ CSS_GLOBAL = """
         background: rgba(37, 99, 235, 0.28) !important;
         color: #FFFFFF !important;
     }
-    /* Pílula do Modo Série Histórica */
-    div[class*="st-key-tgl_serie_historica_"] {
+    /* Pílula do Modo Série Histórica e Modo Edição Direta */
+    div[class*="st-key-tgl_serie_historica_"],
+    div[class*="st-key-tgl_modo_edicao_"] {
         width: fit-content !important;
         max-width: 100% !important;
     }
-    div[class*="st-key-tgl_serie_historica_"] div[data-testid="stCheckbox"] {
+    div[class*="st-key-tgl_serie_historica_"] div[data-testid="stCheckbox"],
+    div[class*="st-key-tgl_modo_edicao_"] div[data-testid="stCheckbox"] {
         display: inline-flex !important;
         align-items: center !important;
         background: linear-gradient(180deg, rgba(19, 33, 66, 0.78), rgba(12, 22, 46, 0.88)) !important;
@@ -288,16 +299,19 @@ CSS_GLOBAL = """
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 10px rgba(2, 6, 23, 0.28);
         transition: border-color 0.16s ease, box-shadow 0.16s ease;
     }
-    div[class*="st-key-tgl_serie_historica_"] div[data-testid="stCheckbox"]:hover {
+    div[class*="st-key-tgl_serie_historica_"] div[data-testid="stCheckbox"]:hover,
+    div[class*="st-key-tgl_modo_edicao_"] div[data-testid="stCheckbox"]:hover {
         border-color: rgba(56, 189, 248, 0.52) !important;
     }
     div[class*="st-key-tgl_serie_historica_"] label p {
         color: #94A3B8 !important;
         font-size: 0.90rem !important;
     }
-    div[class*="st-key-tgl_serie_historica_"] label p strong {
+    div[class*="st-key-tgl_serie_historica_"] label p strong,
+    div[class*="st-key-tgl_modo_edicao_"] label p {
         color: #F8FAFC !important;
         font-weight: 600 !important;
+        font-size: 0.90rem !important;
     }
     /* Banner st.info com brilho suave azul-ciano */
     div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) > div {
@@ -313,12 +327,14 @@ CSS_GLOBAL = """
     div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) strong {
         color: #38BDF8 !important;
     }
-    /* Cards pílula para opções de aplicação da IA (st.radio) */
-    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] {
-        gap: 10px !important;
+    /* Cards pílula para opções de aplicação da IA e Ordem da tabela (st.radio) */
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"],
+    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] {
+        gap: 8px !important;
         flex-wrap: wrap !important;
     }
-    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"] {
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label,
+    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label {
         background: linear-gradient(180deg, rgba(19, 32, 62, 0.72), rgba(12, 22, 46, 0.86)) !important;
         border: 1px solid rgba(96, 165, 250, 0.28) !important;
         border-radius: 10px !important;
@@ -327,21 +343,29 @@ CSS_GLOBAL = """
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 8px rgba(2, 6, 23, 0.24);
         transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease !important;
     }
-    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"]:hover {
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label:hover,
+    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label:hover {
         border-color: rgba(56, 189, 248, 0.48) !important;
     }
-    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"]:has(input:checked) {
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label:has(input:checked) {
         background: linear-gradient(180deg, rgba(28, 62, 130, 0.56), rgba(14, 34, 82, 0.78)) !important;
         border: 1.5px solid rgba(56, 189, 248, 0.78) !important;
         box-shadow: 0 0 16px rgba(56, 189, 248, 0.24), inset 0 1px 0 rgba(191, 219, 254, 0.18) !important;
     }
-    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"] p {
+    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label:has(input:checked) {
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(90deg, #0EA5E9 0%, #2563EB 100%) !important;
+        border: 1px solid rgba(125, 211, 252, 0.74) !important;
+        box-shadow: 0 3px 16px rgba(14, 165, 233, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28) !important;
+    }
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label p,
+    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label p {
         color: #CBD5E1 !important;
-        font-size: 0.90rem !important;
+        font-size: 0.88rem !important;
         font-weight: 500 !important;
     }
-    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"]:has(input:checked) p {
-        color: #F8FAFC !important;
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] > label:has(input:checked) p,
+    div[class*="st-key-sel_ord_dir_"] div[role="radiogroup"] > label:has(input:checked) p {
+        color: #FFFFFF !important;
         font-weight: 600 !important;
     }
     /* Nota IA e banner verde de prompt compacto */
@@ -411,6 +435,141 @@ CSS_GLOBAL = """
         padding: 1px 7px;
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         font-size: 0.82rem;
+    }
+    /* Cabeçalho da Tabela Interativa + Tabela estilizada dark-blue */
+    .cg-tbl-header {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin: 2px 0;
+    }
+    .cg-tbl-title {
+        font-size: 1.42rem;
+        font-weight: 700;
+        color: #F8FAFC;
+        letter-spacing: -0.01em;
+    }
+    .cg-tbl-count-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 3px 12px;
+        border-radius: 999px;
+        background: rgba(30, 58, 138, 0.50);
+        border: 1px solid rgba(96, 165, 250, 0.36);
+        color: #93C5FD;
+        font-size: 0.82rem;
+        font-weight: 600;
+    }
+    .cg-tbl-card {
+        border: 1px solid rgba(59, 130, 246, 0.36);
+        border-radius: 12px;
+        background: linear-gradient(180deg, rgba(10, 21, 46, 0.94), rgba(7, 14, 32, 0.97));
+        box-shadow: 0 8px 26px rgba(2, 6, 23, 0.45), inset 0 1px 0 rgba(147, 197, 253, 0.08);
+        overflow: hidden;
+        margin-bottom: 10px;
+    }
+    .cg-tbl-scroll {
+        max-height: 520px;
+        overflow: auto;
+    }
+    .cg-tbl-scroll::-webkit-scrollbar {
+        width: 10px;
+        height: 10px;
+    }
+    .cg-tbl-scroll::-webkit-scrollbar-track {
+        background: rgba(10, 19, 40, 0.9);
+    }
+    .cg-tbl-scroll::-webkit-scrollbar-thumb {
+        background: rgba(56, 189, 248, 0.42);
+        border-radius: 6px;
+        border: 2px solid rgba(10, 19, 40, 0.9);
+    }
+    .cg-tbl-scroll::-webkit-scrollbar-thumb:hover {
+        background: rgba(56, 189, 248, 0.72);
+    }
+    table.cg-tbl {
+        width: 100%;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 0.87rem;
+        color: #E2E8F0;
+    }
+    table.cg-tbl thead th {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        background: linear-gradient(180deg, rgba(16, 33, 72, 0.98), rgba(11, 24, 54, 0.98));
+        border-bottom: 1px solid rgba(59, 130, 246, 0.28);
+        color: #CBD5E1;
+        font-weight: 600;
+        font-size: 0.84rem;
+        padding: 11px 14px;
+        white-space: nowrap;
+    }
+    table.cg-tbl th.cg-num,
+    table.cg-tbl td.cg-num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+    }
+    table.cg-tbl th.cg-txt,
+    table.cg-tbl td.cg-txt {
+        text-align: left;
+    }
+    table.cg-tbl th:first-child,
+    table.cg-tbl td:first-child {
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        text-align: left;
+        font-weight: 600;
+        color: #F8FAFC;
+    }
+    table.cg-tbl thead th:first-child {
+        z-index: 4;
+    }
+    table.cg-tbl tbody td {
+        padding: 9px 14px;
+        border-bottom: 1px solid rgba(59, 130, 246, 0.12);
+        white-space: nowrap;
+    }
+    table.cg-tbl tbody tr {
+        background: rgba(9, 18, 40, 0.88);
+        transition: background 0.12s ease;
+    }
+    table.cg-tbl tbody tr:nth-child(even) {
+        background: rgba(14, 27, 58, 0.72);
+    }
+    table.cg-tbl tbody tr td:first-child {
+        background: inherit;
+    }
+    table.cg-tbl tbody tr:hover {
+        background: rgba(30, 58, 138, 0.34);
+    }
+    table.cg-tbl td.cg-tbl-neg {
+        color: #FB7185;
+        font-weight: 500;
+    }
+    .cg-tbl-year-pill {
+        display: inline-block;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: rgba(30, 58, 138, 0.45);
+        border: 1px solid rgba(96, 165, 250, 0.30);
+        color: #93C5FD;
+        font-size: 0.79rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+    }
+    .cg-tbl-none-pill {
+        display: inline-block;
+        padding: 2px 9px;
+        border-radius: 999px;
+        background: rgba(30, 41, 59, 0.68);
+        border: 1px solid rgba(100, 116, 139, 0.28);
+        color: #64748B;
+        font-size: 0.78rem;
+        font-weight: 500;
     }
     /* Botões principais (CTA) e secundários com acabamento glossy */
     button[data-testid="stBaseButton-primary"],
@@ -2553,6 +2712,68 @@ def renderizar_barra_rolagem_topo_tabela() -> None:
     components.html(html_scroll, height=20)
 
 
+def renderizar_tabela_estilizada_html(df_raw: pd.DataFrame, colunas: List[Dict[str, Any]]) -> None:
+    """Renderiza tabela interativa dark-blue com badges de ano/None e valores negativos destacados."""
+    ths: List[str] = []
+    cols_meta: List[Tuple[str, Dict[str, Any], bool, bool]] = []
+    for c in colunas:
+        k = c["key"]
+        if k not in df_raw.columns:
+            continue
+        lbl_esc = html.escape(str(c.get("label") or k))
+        eh_ano = bool(re.search(r"\b(ano|anos|year|years|exercicio|safra)\b", f"{k} {c.get('label', '')}".lower()))
+        eh_num = c.get("type") in ("number", "currency", "percent") and not eh_ano
+        cls_al = "cg-num" if eh_num else "cg-txt"
+        ths.append(f'<th class="{cls_al}">{lbl_esc}</th>')
+        cols_meta.append((k, c, eh_ano, eh_num))
+
+    trs: List[str] = []
+    for row_vals in df_raw[[m[0] for m in cols_meta]].itertuples(index=False, name=None):
+        tds: List[str] = []
+        for idx_c, val in enumerate(row_vals):
+            _, c_meta, eh_ano, eh_num = cols_meta[idx_c]
+            cls_list = ["cg-num" if eh_num else "cg-txt"]
+            v_is_na = val is None or (isinstance(val, float) and np.isnan(val)) or str(val).strip() == ""
+            if v_is_na:
+                cell_html = '<span class="cg-tbl-none-pill">None</span>'
+            elif eh_ano:
+                try:
+                    num_y = float(val)
+                    txt_y = str(int(round(num_y))) if abs(num_y - round(num_y)) < 1e-6 else str(val)
+                except Exception:
+                    txt_y = str(val)
+                cell_html = f'<span class="cg-tbl-year-pill">{html.escape(txt_y)}</span>'
+            elif c_meta.get("type") == "percent":
+                try:
+                    num_p = float(val)
+                    if num_p < 0:
+                        cls_list.append("cg-tbl-neg")
+                    cell_html = html.escape(f"{num_p:.2f}%")
+                except Exception:
+                    cell_html = html.escape(str(val))
+            elif c_meta.get("type") in ("currency", "number"):
+                try:
+                    num_v = float(val)
+                    if num_v < 0:
+                        cls_list.append("cg-tbl-neg")
+                except Exception:
+                    pass
+                cell_html = html.escape(formatar_valor_kpi(val, c_meta))
+            else:
+                cell_html = html.escape(str(val))
+            tds.append(f'<td class="{" ".join(cls_list)}">{cell_html}</td>')
+        trs.append(f'<tr>{"".join(tds)}</tr>')
+
+    html_tbl = (
+        '<div class="cg-tbl-card"><div class="cg-tbl-scroll">'
+        '<table class="cg-tbl">'
+        f'<thead><tr>{"".join(ths)}</tr></thead>'
+        f'<tbody>{"".join(trs)}</tbody>'
+        '</table></div></div>'
+    )
+    st.markdown(html_tbl, unsafe_allow_html=True)
+
+
 # ==============================================================================
 # 6. CACHE & EXPORTAÇÃO (CSV, XLSX, JSON)
 # ==============================================================================
@@ -3534,7 +3755,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
     flt_salvo = st.session_state.get("filtros_ativos_resumo") or {}
     busca_key = f"flt_busca_geral_{bseq}"
 
-    col_t1, col_t_undo, col_t2 = st.columns([2.6, 0.85, 1.1], vertical_alignment="center")
+    col_t1, col_t_undo, col_t2 = st.columns([2.45, 0.90, 1.25], vertical_alignment="center")
     with col_t1:
         ph_titulo_tbl = st.empty()
     with col_t_undo:
@@ -3586,7 +3807,7 @@ def renderizar_secao_tabela_e_kpis() -> None:
             st.rerun()
 
     # Busca rápida + Ordenação (Crescente / Decrescente) logo acima da tabela
-    c_busca, c_ord_col, c_ord_dir = st.columns([2, 2, 1.3], vertical_alignment="bottom")
+    c_busca, c_ord_col, c_ord_dir = st.columns([1.85, 1.75, 1.65], vertical_alignment="bottom")
     busca_txt = c_busca.text_input(
         "🔎 Busca rápida na tabela (múltiplos termos)",
         value=str(flt_salvo.get("busca_texto") or ""),
@@ -3771,11 +3992,17 @@ def renderizar_secao_tabela_e_kpis() -> None:
     qtd_tot_reg = len(df_orig)
     qtd_flt_reg = len(df_filtrado)
     txt_cont_tbl = (
-        f"({qtd_flt_reg} de {qtd_tot_reg} registros)"
+        f"{qtd_flt_reg} de {qtd_tot_reg} registros"
         if qtd_flt_reg != qtd_tot_reg
-        else f"({qtd_tot_reg} registros)"
+        else f"{qtd_tot_reg} registros"
     )
-    ph_titulo_tbl.subheader(f"📋 Tabela Interativa {txt_cont_tbl}")
+    ph_titulo_tbl.markdown(
+        f'<div class="cg-tbl-header">'
+        f'<span class="cg-tbl-title">📋 Tabela Interativa</span>'
+        f'<span class="cg-tbl-count-pill">{txt_cont_tbl}</span>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
     st.session_state["filtros_ativos_resumo"] = {
         "busca_texto": busca_txt.strip() if busca_txt else "",
@@ -4038,14 +4265,17 @@ def renderizar_secao_tabela_e_kpis() -> None:
             st.toast("Edições salvas na tabela!", icon="✅")
             st.rerun(scope="app")
     else:
-        renderizar_barra_rolagem_topo_tabela()
-        st.dataframe(
-            df_exibicao_tabela,
-            column_config=column_cfg,
-            use_container_width=True,
-            hide_index=True,
-            height=min(520, max(220, 48 + len(df_exibicao_tabela) * 35)),
-        )
+        if len(df_para_cache) <= 1500:
+            renderizar_tabela_estilizada_html(df_para_cache, colunas)
+        else:
+            renderizar_barra_rolagem_topo_tabela()
+            st.dataframe(
+                df_exibicao_tabela,
+                column_config=column_cfg,
+                use_container_width=True,
+                hide_index=True,
+                height=min(520, max(220, 48 + len(df_exibicao_tabela) * 35)),
+            )
 
     hist_tbl = st.session_state.get("historico_versoes") or []
     with ph_undo_tbl:
