@@ -5769,14 +5769,18 @@ def instalar_destravamento_scroll_expanders() -> None:
               var anims = el.getAnimations();
               if (anims && anims.length) {
                 anims.forEach(function (anim) {
-                  try { anim.finish(); } catch (_) {}
-                  try { anim.cancel(); } catch (_) {}
+                  try {
+                    if (anim && anim.playState === "running") {
+                      anim.finish();
+                      mudou = true;
+                    }
+                  } catch (_) {}
                 });
-                mudou = true;
               }
             }
           } catch (_) {}
-          if (el.style) {
+          var detPai = el.tagName === "DETAILS" ? el : (el.closest ? el.closest("details") : null);
+          if (el.style && (!detPai || detPai.open || el === detPai)) {
             ["height", "min-height", "max-height", "overflow", "overflow-y", "block-size", "max-block-size"].forEach(function (prop) {
               if (el.style.getPropertyValue(prop)) {
                 try { el.style.removeProperty(prop); } catch (_) {}
@@ -5798,22 +5802,24 @@ def instalar_destravamento_scroll_expanders() -> None:
           }
         }
 
-        if (!pWin.__cgExpanderScrollGuardV2) {
-          pWin.__cgExpanderScrollGuardV2 = true;
+        if (!pWin.__cgExpanderScrollGuardV3) {
+          pWin.__cgExpanderScrollGuardV3 = true;
 
-          if (pWin.Element && pWin.Element.prototype && typeof pWin.Element.prototype.animate === "function" && !pWin.__cgAnimateOrig) {
-            var origAnimate = pWin.Element.prototype.animate;
+          if (pWin.Element && pWin.Element.prototype && typeof pWin.Element.prototype.animate === "function") {
+            var origAnimate = pWin.__cgAnimateOrig || pWin.Element.prototype.animate;
             pWin.__cgAnimateOrig = origAnimate;
             pWin.Element.prototype.animate = function () {
               var anim = origAnimate.apply(this, arguments);
               if (ehElementoExpander(this)) {
                 var alvo = this;
-                try { anim.finish(); } catch (_) {}
-                try { anim.cancel(); } catch (_) {}
-                limparElemento(alvo);
-                pWin.requestAnimationFrame(function () {
-                  limparElemento(alvo);
-                });
+                pWin.setTimeout(function () {
+                  try {
+                    if (anim && anim.playState === "running") anim.finish();
+                  } catch (_) {}
+                  pWin.requestAnimationFrame(function () {
+                    limparElemento(alvo);
+                  });
+                }, 16);
               }
               return anim;
             };
@@ -5822,17 +5828,18 @@ def instalar_destravamento_scroll_expanders() -> None:
           pDoc.addEventListener("toggle", function (ev) {
             var t = ev && ev.target;
             if (t && t.tagName === "DETAILS") {
-              limparElemento(t);
-              varrerTodosExpanders();
-              pWin.requestAnimationFrame(varrerTodosExpanders);
+              pWin.setTimeout(function () {
+                limparElemento(t);
+                varrerTodosExpanders();
+              }, 32);
             }
           }, true);
 
           pDoc.addEventListener("click", function (ev) {
             var tgt = ev && ev.target;
             if (tgt && tgt.closest && tgt.closest('div[data-testid="stExpander"] summary')) {
-              pWin.requestAnimationFrame(varrerTodosExpanders);
-              pWin.setTimeout(varrerTodosExpanders, 60);
+              pWin.setTimeout(varrerTodosExpanders, 50);
+              pWin.setTimeout(varrerTodosExpanders, 180);
             }
           }, true);
 
@@ -5840,7 +5847,7 @@ def instalar_destravamento_scroll_expanders() -> None:
         }
 
         varrerTodosExpanders();
-        pWin.setTimeout(varrerTodosExpanders, 150);
+        pWin.setTimeout(varrerTodosExpanders, 180);
       } catch (_) {}
     })();
     </script>
