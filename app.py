@@ -122,7 +122,14 @@ CSS_GLOBAL = """
         overflow-x: auto !important;
         overflow-y: hidden !important;
     }
-    /* Blocos (st.expander) no estilo azul translúcido com brilho sutil (sem overflow:clip para nunca travar rolagem) */
+    /* Blocos (st.expander) no estilo azul translúcido com brilho sutil (abertura/fechamento instantâneos e sem travar rolagem) */
+    div[data-testid="stExpander"],
+    div[data-testid="stExpander"] > details,
+    div[data-testid="stExpander"] > details > div,
+    div[data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+        animation: none !important;
+        transition: none !important;
+    }
     div[data-testid="stExpander"] {
         border: 1px solid rgba(59, 130, 246, 0.48) !important;
         border-radius: 14px !important;
@@ -5734,7 +5741,7 @@ def renderizar_app_principal() -> None:
 # 11. PONTO DE ENTRADA
 # ==============================================================================
 def instalar_destravamento_scroll_expanders() -> None:
-    """Garante que nenhum st.expander (<details>) fique com altura/overflow travado após expandir/minimizar."""
+    """Garante que nenhum st.expander fique lento ou com altura/overflow travado após expandir/minimizar."""
     html_guard = """
     <script>
     (function () {
@@ -5743,96 +5750,97 @@ def instalar_destravamento_scroll_expanders() -> None:
         var pDoc = pWin && pWin.document;
         if (!pWin || !pDoc) return;
 
-        function destravarExpander(det) {
-          if (!det) return;
+        var SELETOR_EXP_ELS = 'div[data-testid="stExpander"], div[data-testid="stExpander"] details, div[data-testid="stExpander"] details > div, div[data-testid="stExpander"] [data-testid="stExpanderDetails"]';
+
+        function ehElementoExpander(el) {
+          if (!el || !el.matches) return false;
           try {
-            if (typeof det.getAnimations === "function") {
-              det.getAnimations().forEach(function (anim) {
-                try {
-                  if (anim && anim.playState !== "idle") anim.cancel();
-                } catch (_) {}
-              });
+            return el.matches(SELETOR_EXP_ELS);
+          } catch (_) {
+            return false;
+          }
+        }
+
+        function limparElemento(el) {
+          if (!el) return false;
+          var mudou = false;
+          try {
+            if (typeof el.getAnimations === "function") {
+              var anims = el.getAnimations();
+              if (anims && anims.length) {
+                anims.forEach(function (anim) {
+                  try { anim.finish(); } catch (_) {}
+                  try { anim.cancel(); } catch (_) {}
+                });
+                mudou = true;
+              }
             }
           } catch (_) {}
-          ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
-            try { det.style.removeProperty(prop); } catch (_) {}
-          });
-          var inner = det.querySelector('[data-testid="stExpanderDetails"]');
-          if (inner) {
-            try {
-              if (typeof inner.getAnimations === "function") {
-                inner.getAnimations().forEach(function (anim) {
-                  try { if (anim && anim.playState !== "idle") anim.cancel(); } catch (_) {}
-                });
+          if (el.style) {
+            ["height", "min-height", "max-height", "overflow", "overflow-y", "block-size", "max-block-size"].forEach(function (prop) {
+              if (el.style.getPropertyValue(prop)) {
+                try { el.style.removeProperty(prop); } catch (_) {}
+                mudou = true;
               }
-            } catch (_) {}
-            ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
-              try { inner.style.removeProperty(prop); } catch (_) {}
             });
           }
+          return mudou;
         }
 
         function varrerTodosExpanders() {
           var mudou = false;
-          var lista = pDoc.querySelectorAll('div[data-testid="stExpander"] > details');
-          lista.forEach(function (det) {
-            var stH = det.style && det.style.height;
-            var stOv = det.style && det.style.overflow;
-            var hasAnim = false;
-            try { hasAnim = typeof det.getAnimations === "function" && det.getAnimations().length > 0; } catch (_) {}
-            if (stH || stOv === "hidden" || stOv === "clip" || hasAnim) {
-              destravarExpander(det);
-              mudou = true;
-            }
+          var lista = pDoc.querySelectorAll(SELETOR_EXP_ELS);
+          lista.forEach(function (el) {
+            if (limparElemento(el)) mudou = true;
           });
           if (mudou) {
             try { pWin.dispatchEvent(new Event("resize")); } catch (_) {}
           }
         }
 
-        if (!pWin.__cgExpanderScrollGuard) {
-          pWin.__cgExpanderScrollGuard = true;
-          var timerId = null;
-          function agendarLimpeza(atrasoMs) {
-            if (timerId) pWin.clearTimeout(timerId);
-            timerId = pWin.setTimeout(varrerTodosExpanders, atrasoMs);
+        if (!pWin.__cgExpanderScrollGuardV2) {
+          pWin.__cgExpanderScrollGuardV2 = true;
+
+          if (pWin.Element && pWin.Element.prototype && typeof pWin.Element.prototype.animate === "function" && !pWin.__cgAnimateOrig) {
+            var origAnimate = pWin.Element.prototype.animate;
+            pWin.__cgAnimateOrig = origAnimate;
+            pWin.Element.prototype.animate = function () {
+              var anim = origAnimate.apply(this, arguments);
+              if (ehElementoExpander(this)) {
+                var alvo = this;
+                try { anim.finish(); } catch (_) {}
+                try { anim.cancel(); } catch (_) {}
+                limparElemento(alvo);
+                pWin.requestAnimationFrame(function () {
+                  limparElemento(alvo);
+                });
+              }
+              return anim;
+            };
           }
 
           pDoc.addEventListener("toggle", function (ev) {
             var t = ev && ev.target;
             if (t && t.tagName === "DETAILS") {
-              pWin.setTimeout(function () { destravarExpander(t); }, 60);
-              pWin.setTimeout(function () { destravarExpander(t); }, 280);
-              pWin.setTimeout(varrerTodosExpanders, 480);
+              limparElemento(t);
+              varrerTodosExpanders();
+              pWin.requestAnimationFrame(varrerTodosExpanders);
             }
           }, true);
 
           pDoc.addEventListener("click", function (ev) {
             var tgt = ev && ev.target;
-            if (tgt && tgt.closest && tgt.closest('div[data-testid="stExpander"] > details > summary')) {
-              agendarLimpeza(320);
-              pWin.setTimeout(varrerTodosExpanders, 600);
+            if (tgt && tgt.closest && tgt.closest('div[data-testid="stExpander"] summary')) {
+              pWin.requestAnimationFrame(varrerTodosExpanders);
+              pWin.setTimeout(varrerTodosExpanders, 60);
             }
           }, true);
 
-          var obs = new pWin.MutationObserver(function (muts) {
-            for (var i = 0; i < muts.length; i++) {
-              var m = muts[i];
-              if (m.target && m.target.tagName === "DETAILS" && m.target.open) {
-                agendarLimpeza(320);
-                break;
-              }
-              if (m.type === "childList" && m.addedNodes && m.addedNodes.length) {
-                agendarLimpeza(200);
-                break;
-              }
-            }
-          });
-          obs.observe(pDoc.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["open", "style"] });
+          pWin.setInterval(varrerTodosExpanders, 900);
         }
 
-        pWin.setTimeout(varrerTodosExpanders, 120);
-        pWin.setTimeout(varrerTodosExpanders, 450);
+        varrerTodosExpanders();
+        pWin.setTimeout(varrerTodosExpanders, 150);
       } catch (_) {}
     })();
     </script>
