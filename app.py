@@ -109,12 +109,15 @@ CSS_GLOBAL = """
         overflow-x: auto !important;
         overflow-y: hidden !important;
     }
-    /* Blocos (st.expander) no estilo azul com título centralizado */
+    /* Blocos (st.expander) no estilo azul translúcido com brilho sutil */
     div[data-testid="stExpander"] {
-        border: 1px solid rgba(59, 130, 246, 0.55) !important;
-        border-radius: 12px !important;
-        background: linear-gradient(180deg, rgba(10, 20, 44, 0.94), rgba(7, 13, 28, 0.96)) !important;
-        box-shadow: 0 6px 20px rgba(2, 6, 23, 0.45);
+        border: 1px solid rgba(59, 130, 246, 0.48) !important;
+        border-radius: 14px !important;
+        background:
+            radial-gradient(ellipse 72% 46% at 28% 38%, rgba(30, 64, 175, 0.22), transparent 70%),
+            radial-gradient(ellipse 56% 42% at 82% 72%, rgba(14, 116, 144, 0.14), transparent 70%),
+            linear-gradient(180deg, rgba(11, 22, 48, 0.96), rgba(7, 13, 30, 0.98)) !important;
+        box-shadow: 0 10px 30px rgba(2, 6, 23, 0.55), inset 0 1px 0 rgba(147, 197, 253, 0.10);
         overflow: clip;
     }
     div[data-testid="stExpander"] > details {
@@ -133,7 +136,7 @@ CSS_GLOBAL = """
         background: linear-gradient(180deg, rgba(22, 46, 102, 0.96), rgba(14, 30, 68, 0.96)) !important;
     }
     div[data-testid="stExpander"] > details[open] > summary {
-        border-bottom: 1px solid rgba(59, 130, 246, 0.30) !important;
+        border-bottom: 1px solid rgba(59, 130, 246, 0.28) !important;
     }
     div[data-testid="stExpander"] > details > summary > :last-child {
         flex: 1 1 auto !important;
@@ -152,8 +155,171 @@ CSS_GLOBAL = """
     }
     /* Expanders internos um pouco mais sutis para hierarquia visual limpa */
     div[data-testid="stExpander"] div[data-testid="stExpander"] {
-        border-color: rgba(59, 130, 246, 0.38) !important;
+        border-color: rgba(59, 130, 246, 0.36) !important;
         box-shadow: 0 3px 12px rgba(2, 6, 23, 0.32);
+    }
+    /* Divisores sutis dentro dos cards */
+    div[data-testid="stExpander"] hr {
+        border: none !important;
+        height: 1px !important;
+        background: linear-gradient(90deg, transparent, rgba(59, 130, 246, 0.22), transparent) !important;
+        margin: 0.65rem 0 !important;
+    }
+    /* Abas (st.tabs) em formato pílula com borda luminosa na aba ativa */
+    div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+        gap: 8px !important;
+        border-bottom: none !important;
+        padding-bottom: 6px !important;
+    }
+    div[data-testid="stTabs"] [data-baseweb="tab-border"],
+    div[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+        display: none !important;
+        background: transparent !important;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"] {
+        border-radius: 9px !important;
+        padding: 7px 14px !important;
+        color: #94A3B8 !important;
+        background: transparent !important;
+        border: 1px solid transparent !important;
+        font-weight: 500 !important;
+        transition: all 0.16s ease !important;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+        color: #E2E8F0 !important;
+        background: rgba(30, 58, 138, 0.24) !important;
+        border-color: rgba(96, 165, 250, 0.22) !important;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+        background: linear-gradient(180deg, rgba(30, 64, 138, 0.48), rgba(15, 35, 82, 0.68)) !important;
+        border: 1px solid rgba(56, 189, 248, 0.52) !important;
+        color: #F8FAFC !important;
+        font-weight: 600 !important;
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.20), inset 0 1px 0 rgba(191, 219, 254, 0.18) !important;
+    }
+    /* Labels e Inputs translúcidos azul-escuro com borda suave */
+    div[data-testid="stWidgetLabel"] p {
+        font-weight: 600 !important;
+        color: #F1F5F9 !important;
+    }
+    div[data-testid="stTextInput"] div[data-baseweb="input"],
+    div[data-testid="stNumberInput"] div[data-baseweb="input"],
+    div[data-testid="stTextArea"] div[data-baseweb="textarea"],
+    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+        background: linear-gradient(180deg, rgba(19, 31, 60, 0.78), rgba(12, 22, 46, 0.88)) !important;
+        border: 1px solid rgba(96, 165, 250, 0.28) !important;
+        border-radius: 10px !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 10px rgba(2, 6, 23, 0.22) !important;
+        transition: border-color 0.16s ease, box-shadow 0.16s ease !important;
+    }
+    div[data-testid="stTextInput"] div[data-baseweb="base-input"],
+    div[data-testid="stNumberInput"] div[data-baseweb="base-input"],
+    div[data-testid="stTextArea"] div[data-baseweb="base-input"] {
+        background: transparent !important;
+    }
+    div[data-testid="stTextInput"] input,
+    div[data-testid="stNumberInput"] input,
+    div[data-testid="stTextArea"] textarea {
+        background: transparent !important;
+        color: #F1F5F9 !important;
+    }
+    div[data-testid="stTextInput"] input::placeholder,
+    div[data-testid="stNumberInput"] input::placeholder,
+    div[data-testid="stTextArea"] textarea::placeholder {
+        color: #7B8BA5 !important;
+        opacity: 1 !important;
+    }
+    div[data-testid="stTextInput"] div[data-baseweb="input"]:focus-within,
+    div[data-testid="stNumberInput"] div[data-baseweb="input"]:focus-within,
+    div[data-testid="stTextArea"] div[data-baseweb="textarea"]:focus-within,
+    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within {
+        border-color: rgba(56, 189, 248, 0.65) !important;
+        box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.24), 0 0 14px rgba(56, 189, 248, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.06) !important;
+    }
+    div[data-testid="stNumberInput"] button[data-testid="stNumberInputStepDown"],
+    div[data-testid="stNumberInput"] button[data-testid="stNumberInputStepUp"] {
+        background: rgba(24, 40, 76, 0.52) !important;
+        border-left: 1px solid rgba(96, 165, 250, 0.18) !important;
+        color: #CBD5E1 !important;
+    }
+    div[data-testid="stNumberInput"] button[data-testid="stNumberInputStepDown"]:hover,
+    div[data-testid="stNumberInput"] button[data-testid="stNumberInputStepUp"]:hover {
+        background: rgba(37, 99, 235, 0.28) !important;
+        color: #FFFFFF !important;
+    }
+    /* Pílula do Modo Série Histórica */
+    div[class*="st-key-tgl_serie_historica_"] {
+        width: fit-content !important;
+        max-width: 100% !important;
+    }
+    div[class*="st-key-tgl_serie_historica_"] div[data-testid="stCheckbox"] {
+        display: inline-flex !important;
+        align-items: center !important;
+        background: linear-gradient(180deg, rgba(19, 33, 66, 0.78), rgba(12, 22, 46, 0.88)) !important;
+        border: 1px solid rgba(96, 165, 250, 0.30) !important;
+        border-radius: 11px !important;
+        padding: 7px 14px !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 10px rgba(2, 6, 23, 0.28);
+        transition: border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    div[class*="st-key-tgl_serie_historica_"] div[data-testid="stCheckbox"]:hover {
+        border-color: rgba(56, 189, 248, 0.52) !important;
+    }
+    div[class*="st-key-tgl_serie_historica_"] label p {
+        color: #94A3B8 !important;
+        font-size: 0.90rem !important;
+    }
+    div[class*="st-key-tgl_serie_historica_"] label p strong {
+        color: #F8FAFC !important;
+        font-weight: 600 !important;
+    }
+    /* Banner st.info com brilho suave azul-ciano */
+    div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) > div {
+        background: linear-gradient(90deg, rgba(22, 52, 108, 0.62), rgba(15, 34, 74, 0.68)) !important;
+        border: 1px solid rgba(56, 189, 248, 0.34) !important;
+        border-radius: 11px !important;
+        box-shadow: 0 4px 18px rgba(14, 165, 233, 0.14), inset 0 1px 0 rgba(147, 197, 253, 0.12) !important;
+        color: #BAE6FD !important;
+    }
+    div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) p {
+        color: #93C5FD !important;
+    }
+    div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) strong {
+        color: #38BDF8 !important;
+    }
+    /* Botões principais (CTA) e secundários com acabamento glossy */
+    button[data-testid="stBaseButton-primary"],
+    button[kind="primary"] {
+        background: linear-gradient(180deg, #38BDF8 0%, #0EA5E9 55%, #0284C7 100%) !important;
+        border: 1px solid rgba(125, 211, 252, 0.65) !important;
+        border-radius: 10px !important;
+        color: #FFFFFF !important;
+        font-weight: 700 !important;
+        min-height: 44px !important;
+        box-shadow: 0 4px 20px rgba(14, 165, 233, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+        text-shadow: 0 1px 2px rgba(2, 6, 23, 0.25);
+        transition: filter 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease !important;
+    }
+    button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
+    button[kind="primary"]:hover:not(:disabled) {
+        filter: brightness(1.08);
+        box-shadow: 0 6px 24px rgba(56, 189, 248, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.38) !important;
+        transform: translateY(-1px);
+    }
+    button[data-testid="stBaseButton-secondary"],
+    button[kind="secondary"] {
+        background: linear-gradient(180deg, rgba(24, 42, 84, 0.82), rgba(14, 26, 56, 0.90)) !important;
+        border: 1px solid rgba(96, 165, 250, 0.35) !important;
+        border-radius: 9px !important;
+        color: #E2E8F0 !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 2px 8px rgba(2, 6, 23, 0.28) !important;
+        transition: border-color 0.15s ease, background 0.15s ease !important;
+    }
+    button[data-testid="stBaseButton-secondary"]:hover:not(:disabled),
+    button[kind="secondary"]:hover:not(:disabled) {
+        border-color: rgba(56, 189, 248, 0.60) !important;
+        background: linear-gradient(180deg, rgba(30, 58, 120, 0.88), rgba(17, 34, 74, 0.94)) !important;
+        color: #FFFFFF !important;
     }
     @media (max-width: 768px) {
         .block-container {
@@ -1824,7 +1990,7 @@ def _formatar_instrucao_serie_historica(
 
 def _renderizar_controles_serie_historica(sufixo_key: str) -> Optional[Dict[str, Any]]:
     modo_hist = st.toggle(
-        "📅 Modo Série Histórica (Evolução no tempo: ex. 1995 a 2026)",
+        "📅 **Modo Série Histórica** (Evolução no tempo: ex. 1995 a 2026)",
         value=False,
         key=f"tgl_serie_historica_{sufixo_key}",
         on_change=_manter_expander_ia_aberto,
@@ -4976,7 +5142,7 @@ def renderizar_app_principal() -> None:
                     pedido_usuario=tema_novo.strip(),
                 )
             else:
-                st.info("✍️ Digite o tema desejado acima e aperte **Enter** (ou cole uma imagem com **Ctrl+V**) para liberar o botão do Google AI Studio.")
+                st.info("✍️ **Digite o tema desejado acima e aperte Enter** (ou cole uma imagem com **Ctrl+V**) para liberar o botão do Google AI Studio.")
 
         with aba_import:
             arq_up = st.file_uploader("Subir arquivo .json exportado anteriormente", type=["json"], key="up_json_backup")
