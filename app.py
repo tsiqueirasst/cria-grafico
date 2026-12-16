@@ -1523,14 +1523,14 @@ _SUPORTA_KEY_EXPANDER_IA = ("key" in _EXP_PARAMS_IA) and ("on_change" in _EXP_PA
 
 def _manter_expander_ia_aberto() -> None:
     st.session_state["_ia_expander_aberto"] = True
-    if "exp_ia_principal" in st.session_state:
+    if _SUPORTA_KEY_EXPANDER_IA:
         st.session_state["exp_ia_principal"] = True
 
 
 def _definir_expander_ia(aberto: bool) -> None:
     st.session_state["_ia_expander_aberto"] = aberto
-    if "exp_ia_principal" in st.session_state:
-        st.session_state["exp_ia_principal"] = aberto
+    if _SUPORTA_KEY_EXPANDER_IA:
+        st.session_state["_sync_exp_ia_principal"] = aberto
 
 
 def executar_novo_projeto_zero() -> None:
@@ -4651,6 +4651,12 @@ def renderizar_app_principal() -> None:
                     if rc3.button("✖️ Cancelar", use_container_width=True, key="btn_canc_ren_proj"):
                         st.session_state["mostrar_renomear_proj"] = False
                         st.rerun()
+
+    if "_sync_exp_ia_principal" in st.session_state:
+        _val_sync_exp = bool(st.session_state.pop("_sync_exp_ia_principal"))
+        st.session_state["_ia_expander_aberto"] = _val_sync_exp
+        if _SUPORTA_KEY_EXPANDER_IA:
+            st.session_state["exp_ia_principal"] = _val_sync_exp
 
     _exp_ia_default = st.session_state.get("_ia_expander_aberto")
     if _exp_ia_default is None:
