@@ -135,14 +135,24 @@ CSS_GLOBAL = """
         height: auto !important;
         max-height: none !important;
     }
-    div[data-testid="stExpander"] > details,
-    div[data-testid="stExpander"] > details > div,
-    div[data-testid="stExpander"] [data-testid="stExpanderDetails"] {
+    div[data-testid="stExpander"] > details {
+        border: none !important;
+        background: transparent !important;
+        height: auto !important;
+        max-height: none !important;
+    }
+    div[data-testid="stExpander"] > details[open],
+    div[data-testid="stExpander"] > details[open] > div,
+    div[data-testid="stExpander"] > details[open] [data-testid="stExpanderDetails"] {
         border: none !important;
         background: transparent !important;
         overflow: visible !important;
         height: auto !important;
         max-height: none !important;
+    }
+    div[data-testid="stExpander"] > details:not([open]) > div,
+    div[data-testid="stExpander"] > details:not([open]) [data-testid="stExpanderDetails"] {
+        display: none !important;
     }
     div[data-testid="stExpander"] > details > summary {
         display: flex !important;
@@ -5744,23 +5754,21 @@ def instalar_destravamento_scroll_expanders() -> None:
               });
             }
           } catch (_) {}
-          if (det.open) {
+          ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
+            try { det.style.removeProperty(prop); } catch (_) {}
+          });
+          var inner = det.querySelector('[data-testid="stExpanderDetails"]');
+          if (inner) {
+            try {
+              if (typeof inner.getAnimations === "function") {
+                inner.getAnimations().forEach(function (anim) {
+                  try { if (anim && anim.playState !== "idle") anim.cancel(); } catch (_) {}
+                });
+              }
+            } catch (_) {}
             ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
-              try { det.style.removeProperty(prop); } catch (_) {}
+              try { inner.style.removeProperty(prop); } catch (_) {}
             });
-            var inner = det.querySelector('[data-testid="stExpanderDetails"]');
-            if (inner) {
-              try {
-                if (typeof inner.getAnimations === "function") {
-                  inner.getAnimations().forEach(function (anim) {
-                    try { if (anim && anim.playState !== "idle") anim.cancel(); } catch (_) {}
-                  });
-                }
-              } catch (_) {}
-              ["height", "min-height", "max-height", "overflow", "overflow-y"].forEach(function (prop) {
-                try { inner.style.removeProperty(prop); } catch (_) {}
-              });
-            }
           }
         }
 
@@ -5772,7 +5780,7 @@ def instalar_destravamento_scroll_expanders() -> None:
             var stOv = det.style && det.style.overflow;
             var hasAnim = false;
             try { hasAnim = typeof det.getAnimations === "function" && det.getAnimations().length > 0; } catch (_) {}
-            if (det.open && (stH || stOv === "hidden" || stOv === "clip" || hasAnim)) {
+            if (stH || stOv === "hidden" || stOv === "clip" || hasAnim) {
               destravarExpander(det);
               mudou = true;
             }
