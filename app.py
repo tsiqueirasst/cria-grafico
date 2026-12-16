@@ -1,4 +1,5 @@
 import hashlib
+import html
 import inspect
 import io
 import json
@@ -166,17 +167,27 @@ CSS_GLOBAL = """
         margin: 0.65rem 0 !important;
     }
     /* Abas (st.tabs) em formato pílula com borda luminosa na aba ativa */
-    div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+    .stTabs [data-baseweb="tab-list"],
+    div[data-testid="stTabs"] [data-baseweb="tab-list"],
+    div[data-baseweb="tabs"] [data-baseweb="tab-list"] {
         gap: 8px !important;
         border-bottom: none !important;
         padding-bottom: 6px !important;
     }
+    .stTabs [data-baseweb="tab-border"],
+    .stTabs [data-baseweb="tab-highlight"],
     div[data-testid="stTabs"] [data-baseweb="tab-border"],
-    div[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+    div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
+    div[data-baseweb="tabs"] [data-baseweb="tab-border"],
+    div[data-baseweb="tabs"] [data-baseweb="tab-highlight"] {
         display: none !important;
+        height: 0 !important;
+        opacity: 0 !important;
         background: transparent !important;
     }
-    div[data-testid="stTabs"] button[data-baseweb="tab"] {
+    .stTabs button[data-baseweb="tab"],
+    div[data-testid="stTabs"] button[data-baseweb="tab"],
+    div[data-baseweb="tabs"] button[data-baseweb="tab"] {
         border-radius: 9px !important;
         padding: 7px 14px !important;
         color: #94A3B8 !important;
@@ -185,17 +196,32 @@ CSS_GLOBAL = """
         font-weight: 500 !important;
         transition: all 0.16s ease !important;
     }
-    div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+    .stTabs button[data-baseweb="tab"] p,
+    div[data-baseweb="tabs"] button[data-baseweb="tab"] p {
+        margin: 0 !important;
+        color: inherit !important;
+    }
+    .stTabs button[data-baseweb="tab"]:hover,
+    div[data-testid="stTabs"] button[data-baseweb="tab"]:hover,
+    div[data-baseweb="tabs"] button[data-baseweb="tab"]:hover {
         color: #E2E8F0 !important;
         background: rgba(30, 58, 138, 0.24) !important;
-        border-color: rgba(96, 165, 250, 0.22) !important;
+        border-color: rgba(96, 165, 250, 0.24) !important;
     }
-    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
-        background: linear-gradient(180deg, rgba(30, 64, 138, 0.48), rgba(15, 35, 82, 0.68)) !important;
-        border: 1px solid rgba(56, 189, 248, 0.52) !important;
+    .stTabs button[data-baseweb="tab"][aria-selected="true"],
+    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"],
+    div[data-baseweb="tabs"] button[data-baseweb="tab"][aria-selected="true"] {
+        background: linear-gradient(180deg, rgba(30, 64, 138, 0.56), rgba(15, 35, 82, 0.78)) !important;
+        border: 1px solid rgba(56, 189, 248, 0.56) !important;
         color: #F8FAFC !important;
         font-weight: 600 !important;
-        box-shadow: 0 0 14px rgba(56, 189, 248, 0.20), inset 0 1px 0 rgba(191, 219, 254, 0.18) !important;
+        box-shadow: 0 0 16px rgba(56, 189, 248, 0.22), inset 0 1px 0 rgba(191, 219, 254, 0.20) !important;
+    }
+    .stTabs button[data-baseweb="tab"][aria-selected="true"] p,
+    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] p,
+    div[data-baseweb="tabs"] button[data-baseweb="tab"][aria-selected="true"] p {
+        color: #F8FAFC !important;
+        font-weight: 600 !important;
     }
     /* Labels e Inputs translúcidos azul-escuro com borda suave */
     div[data-testid="stWidgetLabel"] p {
@@ -287,23 +313,122 @@ CSS_GLOBAL = """
     div[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) strong {
         color: #38BDF8 !important;
     }
+    /* Cards pílula para opções de aplicação da IA (st.radio) */
+    div[class*="st-key-rad_modo_ia_"] div[role="radiogroup"] {
+        gap: 10px !important;
+        flex-wrap: wrap !important;
+    }
+    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"] {
+        background: linear-gradient(180deg, rgba(19, 32, 62, 0.72), rgba(12, 22, 46, 0.86)) !important;
+        border: 1px solid rgba(96, 165, 250, 0.28) !important;
+        border-radius: 10px !important;
+        padding: 8px 14px !important;
+        margin-right: 0 !important;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 2px 8px rgba(2, 6, 23, 0.24);
+        transition: border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease !important;
+    }
+    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"]:hover {
+        border-color: rgba(56, 189, 248, 0.48) !important;
+    }
+    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"]:has(input:checked) {
+        background: linear-gradient(180deg, rgba(28, 62, 130, 0.56), rgba(14, 34, 82, 0.78)) !important;
+        border: 1.5px solid rgba(56, 189, 248, 0.78) !important;
+        box-shadow: 0 0 16px rgba(56, 189, 248, 0.24), inset 0 1px 0 rgba(191, 219, 254, 0.18) !important;
+    }
+    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"] p {
+        color: #CBD5E1 !important;
+        font-size: 0.90rem !important;
+        font-weight: 500 !important;
+    }
+    div[class*="st-key-rad_modo_ia_"] label[data-baseweb="radio"]:has(input:checked) p {
+        color: #F8FAFC !important;
+        font-weight: 600 !important;
+    }
+    /* Nota IA e banner verde de prompt compacto */
+    .cg-ai-note {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 0.88rem;
+        color: #93C5FD;
+        margin: 2px 0 10px 0;
+        line-height: 1.4;
+    }
+    .cg-ai-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 1px 6px;
+        border-radius: 5px;
+        font-size: 0.75rem;
+        font-weight: 700;
+        color: #7DD3FC;
+        background: rgba(30, 58, 138, 0.55);
+        border: 1px solid rgba(56, 189, 248, 0.40);
+    }
+    .cg-ai-note strong {
+        color: #E2E8F0;
+        font-weight: 600;
+    }
+    .cg-ai-note code {
+        background: rgba(23, 37, 84, 0.72);
+        border: 1px solid rgba(96, 165, 250, 0.30);
+        color: #7DD3FC;
+        border-radius: 5px;
+        padding: 1px 6px;
+        font-size: 0.82rem;
+    }
+    .cg-compact-banner {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 13px;
+        margin: 4px 0 10px 0;
+        border-radius: 10px;
+        background: linear-gradient(90deg, rgba(16, 85, 62, 0.40), rgba(14, 52, 68, 0.46));
+        border: 1px solid rgba(52, 211, 153, 0.36);
+        box-shadow: 0 3px 14px rgba(16, 185, 129, 0.10), inset 0 1px 0 rgba(167, 243, 208, 0.10);
+        font-size: 0.86rem;
+        color: #CBD5E1;
+        line-height: 1.4;
+    }
+    .cg-compact-banner strong {
+        color: #F8FAFC;
+    }
+    .cg-compact-num {
+        color: #4ADE80;
+        font-weight: 700;
+    }
+    .cg-compact-chip {
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        color: #E2E8F0;
+        border-radius: 5px;
+        padding: 1px 7px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 0.82rem;
+    }
     /* Botões principais (CTA) e secundários com acabamento glossy */
     button[data-testid="stBaseButton-primary"],
     button[kind="primary"] {
-        background: linear-gradient(180deg, #38BDF8 0%, #0EA5E9 55%, #0284C7 100%) !important;
-        border: 1px solid rgba(125, 211, 252, 0.65) !important;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 46%), linear-gradient(90deg, #38BDF8 0%, #0EA5E9 50%, #0284C7 100%) !important;
+        border: 1px solid rgba(125, 211, 252, 0.70) !important;
         border-radius: 10px !important;
         color: #FFFFFF !important;
         font-weight: 700 !important;
         min-height: 44px !important;
-        box-shadow: 0 4px 20px rgba(14, 165, 233, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.32) !important;
+        box-shadow: 0 4px 22px rgba(14, 165, 233, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.35) !important;
         text-shadow: 0 1px 2px rgba(2, 6, 23, 0.25);
         transition: filter 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease !important;
     }
     button[data-testid="stBaseButton-primary"]:hover:not(:disabled),
     button[kind="primary"]:hover:not(:disabled) {
         filter: brightness(1.08);
-        box-shadow: 0 6px 24px rgba(56, 189, 248, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.38) !important;
+        box-shadow: 0 6px 26px rgba(56, 189, 248, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.40) !important;
         transform: translateY(-1px);
     }
     button[data-testid="stBaseButton-secondary"],
@@ -2234,7 +2359,7 @@ def renderizar_ponte_tampermonkey(
       <meta charset="utf-8" />
       <style>
         body {{
-          margin: 0; padding: 0; background: transparent;
+          margin: 0; padding: 3px 1px; background: transparent;
           font-family: system-ui, -apple-system, sans-serif;
         }}
         .btn-ai {{
@@ -2244,19 +2369,23 @@ def renderizar_ponte_tampermonkey(
           gap: 8px;
           width: 100%;
           box-sizing: border-box;
-          padding: 11px 16px;
+          padding: 12px 18px;
           border-radius: 10px;
-          background: linear-gradient(90deg, #0284C7, #2563EB);
+          background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0) 46%), linear-gradient(90deg, #0EA5E9 0%, #2563EB 52%, #1D4ED8 100%);
           color: #FFFFFF;
           font-weight: 700;
-          font-size: 14px;
+          font-size: 14.5px;
           text-decoration: none;
-          border: 1px solid rgba(125, 211, 252, 0.55);
-          box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
+          border: 1px solid rgba(125, 211, 252, 0.65);
+          box-shadow: 0 4px 18px rgba(14, 165, 233, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+          text-shadow: 0 1px 2px rgba(2, 6, 23, 0.25);
           cursor: pointer;
-          transition: filter 0.15s ease;
+          transition: filter 0.15s ease, box-shadow 0.15s ease;
         }}
-        .btn-ai:hover {{ filter: brightness(1.1); }}
+        .btn-ai:hover {{
+          filter: brightness(1.09);
+          box-shadow: 0 5px 22px rgba(56, 189, 248, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.38);
+        }}
       </style>
     </head>
     <body>
@@ -2333,7 +2462,7 @@ def renderizar_ponte_tampermonkey(
     </body>
     </html>
     """
-    components.html(html_comp, height=52)
+    components.html(html_comp, height=58)
 
 
 def renderizar_barra_rolagem_topo_tabela() -> None:
@@ -4975,7 +5104,13 @@ def renderizar_app_principal() -> None:
 
         if aba_alt is not None:
             with aba_alt:
-                st.caption("A IA receberá o **Estado Real Atual** da tabela/gráfico e tudo o que você mudou manualmente (`changelog_usuario`).")
+                st.markdown(
+                    '<div class="cg-ai-note">'
+                    '<span class="cg-ai-badge">Ai</span>'
+                    '<span>A IA receberá o <strong>Estado Real Atual</strong> da tabela/gráfico e tudo o que você mudou manualmente (<code>changelog_usuario</code>).</span>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
 
                 colunas_est_alt = est_at.get("colunas") or []
                 dados_est_alt = est_at.get("dados") or []
@@ -5021,7 +5156,17 @@ def renderizar_app_principal() -> None:
                     if sel_rec != "(Tabela inteira)":
                         filtro_recorte_tupla = (col_escopo_sel, sel_rec)
                         qtd_sub = len([r for r in dados_est_alt if str(r.get(col_escopo_sel, "")).strip().lower() == sel_rec.strip().lower()])
-                        st.caption(f"⚡ **Prompt compacto ativo:** A IA receberá apenas {qtd_sub} registro(s) onde **{col_map_alt.get(col_escopo_sel, {}).get('label', col_escopo_sel)} = {sel_rec}** (em vez de todos os {len(dados_est_alt)} registros da tabela!).")
+                        col_lbl_esc = html.escape(str(col_map_alt.get(col_escopo_sel, {}).get("label", col_escopo_sel)))
+                        val_esc = html.escape(str(sel_rec))
+                        st.markdown(
+                            f'<div class="cg-compact-banner">'
+                            f'<span>⚡ <strong>Prompt compacto ativo:</strong> A IA receberá apenas '
+                            f'<span class="cg-compact-num">{qtd_sub}</span> registro(s) onde '
+                            f'<span class="cg-compact-chip">{col_lbl_esc} = {val_esc}</span> '
+                            f'(em vez de todos os <span class="cg-compact-num">{len(dados_est_alt)}</span> registros da tabela!).</span>'
+                            f'</div>',
+                            unsafe_allow_html=True,
+                        )
 
                 pedido_alt = st.text_area(
                     "Peça à IA para adicionar colunas, incluir novas informações ou ajustar tabela/gráfico...",
