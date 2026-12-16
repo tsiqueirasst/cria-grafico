@@ -1722,7 +1722,6 @@ Dica para SÉRIES HISTÓRICAS (evolução por ano/mês/data): ordene cronologica
 """.strip()
 
 
-def montar_prompt_criacao(
 def _formatar_instrucao_serie_historica(
     serie_historica_cfg: Optional[Dict[str, Any]],
     eh_alteracao: bool = False,
@@ -1780,6 +1779,7 @@ def _renderizar_controles_serie_historica(sufixo_key: str) -> Optional[Dict[str,
     }
 
 
+def montar_prompt_criacao(
     tema: str,
     qtd_itens: int = 0,
     tem_imagens: bool = False,
