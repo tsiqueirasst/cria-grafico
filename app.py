@@ -1900,14 +1900,16 @@ def montar_prompt_alteracao(
     else:
         dados_envio = dados_completos
 
+    col_ent_p = col_recorte if recorte_ativo else (cfg_graf.get("entidade_coluna") or (est.get("colunas") or [{}])[0].get("key") or "")
+    ents_existentes = sorted({str(r.get(col_ent_p, "")).strip() for r in dados_completos if isinstance(r, dict) and str(r.get(col_ent_p, "")).strip()}) if col_ent_p else []
+
     dados_prompt = dados_envio
     resumo_dados_omitidos = None
-    if not recorte_ativo and len(dados_envio) > 80:
-        dados_prompt = dados_envio[:35]
-        col_ent_p = (cfg_graf.get("entidade_coluna") or (est.get("colunas") or [{}])[0].get("key") or "")
-        ents_existentes = sorted({str(r.get(col_ent_p, "")).strip() for r in dados_envio if isinstance(r, dict) and str(r.get(col_ent_p, "")).strip()}) if col_ent_p else []
+    if recorte_ativo or len(dados_envio) > 80:
+        if not recorte_ativo and len(dados_envio) > 80:
+            dados_prompt = dados_envio[:35]
         resumo_dados_omitidos = {
-            "total_registros_atuais": len(dados_envio),
+            "total_registros_atuais": len(dados_completos),
             "exibindo_amostra_inicial": len(dados_prompt),
             "entidades_ja_presentes": ents_existentes[:60],
         }
@@ -1940,10 +1942,12 @@ def montar_prompt_alteracao(
     )
 
     if recorte_ativo:
+        lista_ents_txt = ", ".join(ents_existentes[:40]) if ents_existentes else val_recorte
         aviso_recorte = (
             f"REFERÊNCIA DE ESCOPO SELECIONADO ({col_recorte} = \"{val_recorte}\"):\n"
             f"O ESTADO REAL ATUAL abaixo mostra os {len(dados_envio)} registros de \"{val_recorte}\" como referência de estrutura e colunas para manter o prompt enxuto. "
-            f"Os demais {len(dados_completos) - len(dados_envio)} registros dos outros itens/países já estão salvos no Estúdio.\n\n"
+            f"Os demais {len(dados_completos) - len(dados_envio)} registros dos outros itens/países já estão salvos no Estúdio ({lista_ents_txt}). "
+            f"Se o PEDIDO DO USUÁRIO solicitar adicionar novos itens/países, pesquise e retorne os novos itens solicitados seguindo exatamente as mesmas colunas (sem repetir \"{val_recorte}\" nem os itens já existentes).\n\n"
         )
     else:
         aviso_recorte = ""
@@ -1990,6 +1994,7 @@ def renderizar_ponte_tampermonkey(
     tema_resumo: str,
     qtd_estimada: int,
     imagens: Optional[List[Dict[str, Any]]] = None,
+    pedido_usuario: str = "",
 ) -> None:
     """Renderiza componente HTML leve com cg-estudio-pr-data e lnk-ai-cg-estudio."""
     seq = st.session_state.get("bridge_seq", 1)
@@ -2017,6 +2022,7 @@ def renderizar_ponte_tampermonkey(
         "lote_atual": 1,
         "total_lotes": 1,
         "concluido": False,
+        "pedido_usuario": pedido_usuario.strip(),
         "prompt": prompt_texto,
         "imagens": imgs_validas,
     }
@@ -2090,6 +2096,74 @@ def renderizar_ponte_tampermonkey(
     <body>
       <script id="cg-estudio-pr-data" type="application/json">{json_seguro}</script>
       <a id="lnk-ai-cg-estudio" class="btn-ai" href="{url_ai}" target="_blank" rel="noopener noreferrer">{label_btn}</a>
+      <script>
+        (function () {{
+          var lnk = document.getElementById("lnk-ai-cg-estudio");
+          var dataEl = document.getElementById("cg-estudio-pr-data");
+          if (!lnk || !dataEl) return;
+
+          function tentarBlurParent() {{
+            try {{
+              var pDoc = window.parent && window.parent.document;
+              if (!pDoc) return;
+              var ae = pDoc.activeElement;
+              if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") && typeof ae.blur === "function") {{
+                ae.blur();
+              }}
+            }} catch (_) {{}}
+          }}
+
+          function sincronizarPedidoVivo() {{
+            try {{
+              var pDoc = window.parent && window.parent.document;
+              if (!pDoc) return;
+              var payload = JSON.parse(dataEl.textContent || "{{}}");
+              var liveTxt = "";
+              if (payload.modo_envio === "continuar") {{
+                var ta = pDoc.querySelector('textarea[aria-label*="Peça à IA"]')
+                  || pDoc.querySelector('textarea[placeholder*="Preencha os dados"]');
+                if (ta && typeof ta.value === "string") liveTxt = ta.value.trim();
+              }} else if (payload.modo_envio === "novo") {{
+                var inp = pDoc.querySelector('input[aria-label*="Qual tema"]')
+                  || pDoc.querySelector('input[placeholder*="resultado fiscal"]');
+                if (inp && typeof inp.value === "string") liveTxt = inp.value.trim();
+              }}
+              if (!liveTxt || liveTxt === String(payload.pedido_usuario || "").trim()) return;
+
+              var pTxt = String(payload.prompt || "");
+              if (payload.modo_envio === "continuar") {{
+                var mk = "PEDIDO DO USUÁRIO AGORA:\\n";
+                var idx = pTxt.indexOf(mk);
+                if (idx !== -1) {{
+                  var after = idx + mk.length;
+                  var endIdx = pTxt.indexOf("\\n\\n", after);
+                  if (endIdx !== -1) {{
+                    pTxt = pTxt.slice(0, after) + liveTxt + pTxt.slice(endIdx);
+                  }}
+                }}
+              }} else if (payload.modo_envio === "novo") {{
+                var mkN = "TEMA / OBJETIVO DO GRÁFICO: ";
+                var idxN = pTxt.indexOf(mkN);
+                if (idxN !== -1) {{
+                  var afterN = idxN + mkN.length;
+                  var endN = pTxt.indexOf("\\n", afterN);
+                  if (endN !== -1) {{
+                    pTxt = pTxt.slice(0, afterN) + liveTxt + pTxt.slice(endN);
+                  }}
+                }}
+                payload.tema = liveTxt.slice(0, 80);
+              }}
+              payload.prompt = pTxt;
+              payload.pedido_usuario = liveTxt;
+              payload.sig = String(payload.sig || "sig") + "_" + Date.now();
+              dataEl.textContent = JSON.stringify(payload);
+            }} catch (_) {{}}
+          }}
+
+          lnk.addEventListener("pointerdown", tentarBlurParent, true);
+          lnk.addEventListener("click", sincronizarPedidoVivo, true);
+        }})();
+      </script>
     </body>
     </html>
     """
@@ -4847,6 +4921,7 @@ def renderizar_app_principal() -> None:
                     tema_resumo=tema_btn,
                     qtd_estimada=max(5, qtd_est_env),
                     imagens=imgs_alt,
+                    pedido_usuario=pedido_alt.strip(),
                 )
 
         with aba_novo:
@@ -4898,6 +4973,7 @@ def renderizar_app_principal() -> None:
                     tema_resumo=tema_para_prompt,
                     qtd_estimada=max(10, int(qtd_reg) if int(qtd_reg) > 0 else 25),
                     imagens=imgs_novo,
+                    pedido_usuario=tema_novo.strip(),
                 )
             else:
                 st.info("✍️ Digite o tema desejado acima e aperte **Enter** (ou cole uma imagem com **Ctrl+V**) para liberar o botão do Google AI Studio.")
