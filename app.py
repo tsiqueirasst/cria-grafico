@@ -48,7 +48,7 @@ CSS_GLOBAL = """
     }
     [data-testid="stMainBlockContainer"],
     .block-container {
-        padding-top: 1.2rem;
+        padding-top: 2.1rem;
         padding-bottom: 8rem !important;
         max-width: 1440px;
         overflow: visible !important;
@@ -56,30 +56,119 @@ CSS_GLOBAL = """
         max-height: none !important;
     }
     div[data-testid="stElementContainer"]:has(> iframe[height="0"]),
-    div[data-testid="stElementContainer"]:has(iframe[height="0"]) {
+    div[data-testid="stElementContainer"]:has(iframe[height="0"]),
+    div[data-testid="stElementContainer"]:has(.cg-login-card-host),
+    div[data-testid="stElementContainer"]:has(.cg-btn-pwd-host),
+    div[data-testid="stElementContainer"]:has(.cg-btn-logout-host) {
         height: 0 !important;
         min-height: 0 !important;
         margin: 0 !important;
         padding: 0 !important;
         overflow: hidden !important;
+        display: none !important;
     }
     .cg-header-card {
-        background: linear-gradient(180deg, rgba(13, 27, 62, 0.95), rgba(8, 16, 36, 0.96));
-        border: 1px solid rgba(59, 130, 246, 0.52);
-        border-radius: 12px;
-        padding: 16px 20px;
-        margin-bottom: 14px;
-        box-shadow: 0 6px 22px rgba(2, 6, 23, 0.48);
+        background: linear-gradient(135deg, rgba(10, 26, 46, 0.96) 0%, rgba(12, 34, 58, 0.92) 100%);
+        border: 1px solid rgba(56, 189, 248, 0.34);
+        border-radius: 16px;
+        padding: 20px 26px;
+        margin-bottom: 6px;
+        box-shadow: 0 8px 26px rgba(2, 6, 23, 0.45);
+        box-sizing: border-box;
     }
     .cg-badge {
-        display: inline-block;
-        padding: 3px 10px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 18px;
         border-radius: 999px;
-        font-size: 0.76rem;
-        font-weight: 700;
-        background: rgba(56, 189, 248, 0.16);
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        color: #7DD3FC;
+        font-size: 0.86rem;
+        font-weight: 600;
+        background: rgba(14, 165, 233, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.56);
+        color: #BAE6FD;
+        white-space: nowrap;
+    }
+    html body:not(#_cg) div[data-testid="stElementContainer"]:has(.cg-btn-pwd-host) + div[data-testid="stElementContainer"] button {
+        background-color: #0e2d4b !important;
+        background-image: linear-gradient(180deg, #13395d 0%, #0e2d4b 100%) !important;
+        border: 1px solid rgba(56, 189, 248, 0.48) !important;
+        color: #E0F2FE !important;
+        border-radius: 11px !important;
+        font-weight: 700 !important;
+        min-height: 44px !important;
+        box-shadow: 0 3px 12px rgba(2, 6, 23, 0.35) !important;
+        transition: all 0.15s ease !important;
+    }
+    html body:not(#_cg) div[data-testid="stElementContainer"]:has(.cg-btn-pwd-host) + div[data-testid="stElementContainer"] button:hover {
+        background-image: linear-gradient(180deg, #194875 0%, #12385c 100%) !important;
+        border-color: rgba(125, 211, 252, 0.72) !important;
+        color: #FFFFFF !important;
+    }
+    html body:not(#_cg) div[data-testid="stElementContainer"]:has(.cg-btn-logout-host) + div[data-testid="stElementContainer"] button {
+        background-color: #2c0b11 !important;
+        background-image: linear-gradient(180deg, #3f1119 0%, #2c0b11 100%) !important;
+        border: 1px solid rgba(248, 113, 113, 0.48) !important;
+        color: #FECACA !important;
+        border-radius: 11px !important;
+        font-weight: 700 !important;
+        min-height: 44px !important;
+        box-shadow: 0 3px 12px rgba(2, 6, 23, 0.35) !important;
+        transition: all 0.15s ease !important;
+    }
+    html body:not(#_cg) div[data-testid="stElementContainer"]:has(.cg-btn-logout-host) + div[data-testid="stElementContainer"] button:hover {
+        background-image: linear-gradient(180deg, #541722 0%, #3a0f17 100%) !important;
+        border-color: rgba(252, 165, 165, 0.75) !important;
+        color: #FFFFFF !important;
+    }
+    html body:not(#_cg) [data-testid="stAppViewContainer"]:has(.cg-login-card-host),
+    html body:not(#_cg) [data-testid="stApp"]:has(.cg-login-card-host) {
+        background:
+            radial-gradient(ellipse 68% 44% at 50% 0%, rgba(14, 78, 138, 0.38), transparent 70%),
+            radial-gradient(ellipse 46% 36% at 88% 34%, rgba(2, 132, 199, 0.18), transparent 70%),
+            #020B18 !important;
+    }
+    .cg-login-hero {
+        text-align: center;
+        padding: 10px 12px 22px 12px;
+        max-width: 620px;
+        margin: 0 auto;
+    }
+    .cg-login-hero-icon {
+        font-size: 3.1rem;
+        line-height: 1;
+        margin-bottom: 12px;
+        filter: drop-shadow(0 6px 18px rgba(14, 165, 233, 0.25));
+    }
+    .cg-login-hero-title {
+        margin: 0 0 12px 0;
+        font-size: 2.35rem;
+        font-weight: 800;
+        color: #F8FAFC;
+        letter-spacing: -0.02em;
+        line-height: 1.15;
+    }
+    .cg-login-hero-sub {
+        color: #94A3B8;
+        font-size: 1.05rem;
+        line-height: 1.48;
+        max-width: 490px;
+        margin: 0 auto;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) {
+        background: linear-gradient(180deg, rgba(9, 25, 45, 0.94) 0%, rgba(5, 17, 34, 0.96) 100%) !important;
+        border: 1px solid rgba(56, 189, 248, 0.30) !important;
+        border-radius: 18px !important;
+        padding: 26px 26px 22px 26px !important;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(147, 197, 253, 0.10) !important;
+        box-sizing: border-box !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stForm"],
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-baseweb="tab-panel"] [data-testid="stVerticalBlockBorderWrapper"] {
+        background: transparent !important;
+        border: none !important;
+        padding: 0 !important;
+        box-shadow: none !important;
     }
     .cg-sso-btn {
         display: flex;
@@ -87,20 +176,149 @@ CSS_GLOBAL = """
         justify-content: center;
         gap: 10px;
         width: 100%;
-        padding: 11px 16px;
-        border-radius: 10px;
-        background: #F8FAFC;
+        padding: 12px 16px;
+        border-radius: 12px;
+        background: #FFFFFF;
         color: #0F172A !important;
         font-weight: 700;
-        font-size: 0.96rem;
+        font-size: 0.98rem;
         text-decoration: none !important;
-        border: 1px solid #CBD5E1;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+        border: 1px solid rgba(255, 255, 255, 0.92);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
         transition: transform 0.12s ease, background 0.12s ease;
     }
     .cg-sso-btn:hover {
-        background: #E2E8F0;
+        background: #F1F5F9;
         transform: translateY(-1px);
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [data-baseweb="tab-border"],
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+        display: none !important;
+        height: 0 !important;
+        opacity: 0 !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] {
+        display: flex !important;
+        flex-direction: row !important;
+        gap: 10px !important;
+        padding: 6px 0 10px 0 !important;
+        border-bottom: none !important;
+        width: 100% !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] [role="tab"] {
+        flex: 1 1 0% !important;
+        min-width: 0 !important;
+        justify-content: center !important;
+        align-items: center !important;
+        text-align: center !important;
+        background: rgba(11, 28, 49, 0.88) !important;
+        border: 1px solid rgba(125, 211, 252, 0.24) !important;
+        border-radius: 10px !important;
+        padding: 9px 8px !important;
+        min-height: 40px !important;
+        height: auto !important;
+        color: #CBD5E1 !important;
+        transition: all 0.15s ease !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] [role="tab"]:hover {
+        background: rgba(18, 44, 76, 0.94) !important;
+        border-color: rgba(56, 189, 248, 0.48) !important;
+        color: #F8FAFC !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] [role="tab"][aria-selected="true"] {
+        background-color: #0284C7 !important;
+        background-image: linear-gradient(180deg, #0EA5E9 0%, #0284C7 100%) !important;
+        border: 1px solid rgba(125, 211, 252, 0.72) !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 3px 14px rgba(14, 165, 233, 0.30) !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] [role="tab"] p {
+        margin: 0 !important;
+        font-size: 0.86rem !important;
+        font-weight: 600 !important;
+        color: inherit !important;
+        white-space: nowrap !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [data-baseweb="tab-panel"] {
+        padding: 4px 0 0 0 !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) label p {
+        color: #CBD5E1 !important;
+        font-size: 0.88rem !important;
+        font-weight: 500 !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) div[data-baseweb="input"] {
+        background: #061325 !important;
+        background-color: #061325 !important;
+        border: 1px solid rgba(56, 189, 248, 0.32) !important;
+        border-radius: 10px !important;
+        min-height: 44px !important;
+        transition: border-color 0.15s ease, box-shadow 0.15s ease !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) div[data-baseweb="input"]:hover {
+        border-color: rgba(56, 189, 248, 0.56) !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) div[data-baseweb="input"]:focus-within {
+        border-color: #38BDF8 !important;
+        box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.22) !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) div[data-baseweb="input"] > div,
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) div[data-baseweb="base-input"],
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) input {
+        background: transparent !important;
+        background-color: transparent !important;
+        border: none !important;
+        color: #F8FAFC !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) input::placeholder {
+        color: #7D95B2 !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"],
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primaryFormSubmit"],
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stFormSubmitButton"] button[kind="primary"] {
+        background-color: #0288D1 !important;
+        background-image: linear-gradient(180deg, #29B6F6 0%, #0288D1 100%) !important;
+        border: 1px solid rgba(125, 211, 252, 0.52) !important;
+        color: #FFFFFF !important;
+        border-radius: 11px !important;
+        font-weight: 700 !important;
+        min-height: 46px !important;
+        box-shadow: 0 4px 16px rgba(14, 165, 233, 0.28) !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stFormSubmitButton"] button[kind="primaryFormSubmit"]:hover,
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stFormSubmitButton"] button[data-testid="stBaseButton-primaryFormSubmit"]:hover,
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stFormSubmitButton"] button[kind="primary"]:hover {
+        background-image: linear-gradient(180deg, #38BDF8 0%, #0284C7 100%) !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stButton"] button[kind="secondary"],
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stButton"] button[data-testid="stBaseButton-secondary"] {
+        background: rgba(14, 39, 68, 0.90) !important;
+        border: 1px solid rgba(56, 189, 248, 0.36) !important;
+        color: #E0F2FE !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+        min-height: 42px !important;
+    }
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stButton"] button[kind="secondary"]:hover,
+    html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stButton"] button[data-testid="stBaseButton-secondary"]:hover {
+        background: rgba(20, 54, 92, 0.96) !important;
+        border-color: rgba(56, 189, 248, 0.58) !important;
+    }
+    @media (max-width: 640px) {
+        .cg-login-hero-title { font-size: 1.75rem; }
+        .cg-login-hero-sub { font-size: 0.95rem; }
+        html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) {
+            padding: 18px 14px 16px 14px !important;
+            border-radius: 14px !important;
+        }
+        html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] {
+            flex-wrap: wrap !important;
+            gap: 6px !important;
+        }
+        html body:not(#_cg) [data-testid="stVerticalBlock"]:has(> [data-testid="stElementContainer"] .cg-login-card-host) [data-testid="stTabs"] [role="tablist"] [role="tab"] {
+            flex: 1 1 auto !important;
+            padding: 8px 8px !important;
+        }
     }
     /* Barras de rolagem da tabela sempre visíveis (embaixo e na direita) */
     .dvn-scroller::-webkit-scrollbar {
@@ -5262,19 +5480,22 @@ def renderizar_tela_login() -> None:
     url, key, redirect_url = ler_secrets_supabase()
     supabase_configurado = bool(url and key and SUPABASE_DISPONIVEL)
 
-    col_esq, col_centro, col_dir = st.columns([1, 1.5, 1])
+    st.markdown(
+        """
+        <div class="cg-login-hero">
+            <div class="cg-login-hero-icon">📊</div>
+            <h1 class="cg-login-hero-title">Estúdio de Gráficos IA</h1>
+            <p class="cg-login-hero-sub">
+                Pesquise dados reais com IA, edite tabelas em nuvem e crie gráficos profissionais no PC ou celular.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    col_esq, col_centro, col_dir = st.columns([0.9, 1.45, 0.9])
     with col_centro:
-        st.markdown(
-            """
-            <div class="cg-header-card" style="text-align:center;">
-                <h1 style="margin:0; font-size:1.8rem;">📊 Estúdio de Gráficos IA</h1>
-                <p style="color:#94A3B8; margin-top:6px; margin-bottom:0;">
-                    Pesquise dados reais com IA, edite tabelas em nuvem e crie gráficos profissionais no PC ou celular.
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        st.markdown("<span class='cg-login-card-host' style='display:none;'></span>", unsafe_allow_html=True)
 
         if st.session_state.get("auth_flash_error"):
             st.error(st.session_state.pop("auth_flash_error"))
@@ -5622,24 +5843,25 @@ def renderizar_app_principal() -> None:
     auth_user = st.session_state["auth_user"]
     eh_local = bool(auth_user.get("modo_local"))
 
-    h1, h2 = st.columns([4, 1.2])
+    h1, h2 = st.columns([4, 1.15], vertical_alignment="center")
     with h1:
         est_at = st.session_state.get("estudio_atual")
         titulo_top = est_at.get("titulo") if est_at else "Estúdio de Gráficos IA"
         st.markdown(
             f'<div class="cg-header-card">'
-            f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">'
-            f'<div><h2 style="margin:0;font-size:1.35rem;">📊 {titulo_top}</h2>'
-            f'<div style="color:#94A3B8;font-size:0.86rem;margin-top:2px;">{(est_at or {}).get("resumo_contexto") or "Crie ou carregue uma tabela para começar."}</div></div>'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">'
+            f'<div><h2 style="margin:0;font-size:1.55rem;font-weight:800;color:#F8FAFC;line-height:1.2;">📊 {titulo_top}</h2>'
+            f'<div style="color:#94A3B8;font-size:0.92rem;margin-top:4px;">{(est_at or {}).get("resumo_contexto") or "Crie ou carregue uma tabela para começar."}</div></div>'
             f'<span class="cg-badge">👤 {auth_user.get("email")}</span>'
             f'</div></div>',
             unsafe_allow_html=True,
         )
     with h2:
-        st.write("")
         if not eh_local:
+            st.markdown("<span class='cg-btn-pwd-host' style='display:none;'></span>", unsafe_allow_html=True)
             if st.button("🔑 Trocar Senha", use_container_width=True, key="btn_trocar_senha_top"):
                 modal_trocar_senha()
+        st.markdown("<span class='cg-btn-logout-host' style='display:none;'></span>", unsafe_allow_html=True)
         if st.button("🚪 Sair (Logout)", use_container_width=True):
             fazer_logout()
         if st.session_state.get("historico_versoes"):
