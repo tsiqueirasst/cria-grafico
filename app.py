@@ -5309,7 +5309,15 @@ def renderizar_tela_login() -> None:
             )
             st.write("")
 
-        aba_entrar, aba_criar, aba_recuperar = st.tabs(["🔑 Entrar", "🆕 Criar Conta", "📧 Recuperar Senha"])
+        def _fixar_aba_login(nome_aba: str) -> None:
+            st.session_state["cg_login_tabs"] = nome_aba
+
+        aba_entrar, aba_criar, aba_recuperar = st.tabs(
+            ["🔑 Entrar", "🆕 Criar Conta", "📧 Recuperar Senha"],
+            key="cg_login_tabs",
+            default="🔑 Entrar",
+            on_change="rerun",
+        )
 
         with aba_entrar:
             with st.form("form_login_email"):
@@ -5346,7 +5354,13 @@ def renderizar_tela_login() -> None:
                         placeholder="seu@email.com",
                         key="cg_up_em",
                     ).strip().lower()
-                    if st.button("Enviar código de confirmação", key="cg_up_btn_env", use_container_width=True):
+                    if st.button(
+                        "Enviar código de confirmação",
+                        key="cg_up_btn_env",
+                        use_container_width=True,
+                        on_click=_fixar_aba_login,
+                        args=("🆕 Criar Conta",),
+                    ):
                         if "@" not in novo_email or "." not in novo_email:
                             st.error("Informe um e-mail válido.")
                         else:
@@ -5446,7 +5460,13 @@ def renderizar_tela_login() -> None:
                         placeholder="seu@email.com",
                         key="cg_rec_em",
                     ).strip().lower()
-                    if st.button("Enviar código", key="cg_rec_btn_env", use_container_width=True):
+                    if st.button(
+                        "Enviar código",
+                        key="cg_rec_btn_env",
+                        use_container_width=True,
+                        on_click=_fixar_aba_login,
+                        args=("📧 Recuperar Senha",),
+                    ):
                         if not email_rec or "@" not in email_rec or "." not in email_rec:
                             st.error("Informe um e-mail válido.")
                         else:
@@ -5473,7 +5493,13 @@ def renderizar_tela_login() -> None:
                         cod_rec = st.text_input("Código (6 dígitos)", placeholder="000000", key="cg_rec_cod").strip()
                         sn_r1 = st.text_input("Nova senha (mín. 6 caracteres)", type="password", key="cg_rec_sn1")
                         sn_r2 = st.text_input("Confirme a nova senha", type="password", key="cg_rec_sn2")
-                        enviar_rec = st.form_submit_button("Redefinir Senha", type="primary", use_container_width=True)
+                        enviar_rec = st.form_submit_button(
+                            "Redefinir Senha",
+                            type="primary",
+                            use_container_width=True,
+                            on_click=_fixar_aba_login,
+                            args=("📧 Recuperar Senha",),
+                        )
                         if enviar_rec:
                             if not email_rec or "@" not in email_rec or "." not in email_rec:
                                 st.error("Informe um e-mail válido acima.")
