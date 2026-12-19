@@ -5329,55 +5329,196 @@ def renderizar_tela_login() -> None:
                         except Exception as exc:
                             st.error(f"Não foi possível entrar: {exc}")
 
+        faltando_email = secrets_faltando_codigo_email()
+
         with aba_criar:
-            with st.form("form_signup_email"):
-                novo_email = st.text_input("Seu melhor e-mail", placeholder="seu@email.com")
-                nova_senha = st.text_input("Crie uma senha (mín. 6 caracteres)", type="password")
-                conf_senha = st.text_input("Confirme a senha", type="password")
-                enviar_cad = st.form_submit_button("Criar Minha Conta", type="primary", use_container_width=True)
-                if enviar_cad:
-                    if "@" not in novo_email or "." not in novo_email:
-                        st.error("Informe um e-mail válido.")
-                    elif len(nova_senha) < 6:
-                        st.error("A senha deve ter pelo menos 6 caracteres.")
-                    elif nova_senha != conf_senha:
-                        st.error("As senhas não coincidem.")
-                    else:
-                        try:
-                            client = criar_cliente_supabase_sessao(url, key)
-                            resp = client.auth.sign_up(
-                                {
-                                    "email": novo_email.strip(),
-                                    "password": nova_senha,
-                                    "options": {"email_redirect_to": redirect_url},
-                                }
-                            )
-                            if resp.session and resp.user:
-                                registrar_sessao_ativa(resp.user, resp.session, client, recarregar_projetos=True)
-                                st.success("Conta criada! Entrando...")
-                                st.rerun()
+            if faltando_email:
+                st.warning(
+                    "📧 Para criar conta com confirmação por código no e-mail, adicione no **topo** dos **Secrets** "
+                    "(antes de `[supabase]` / `[app]`): "
+                    + ", ".join(f"`{k}`" for k in faltando_email)
+                    + " *(e opcionalmente `SMTP_PORT` e `SMTP_FROM`)*."
+                )
+            else:
+                with st.container(border=True):
+                    novo_email = st.text_input(
+                        "Seu melhor e-mail",
+                        placeholder="seu@email.com",
+                        key="cg_up_em",
+                    ).strip().lower()
+                    if st.button("Enviar código de confirmação", key="cg_up_btn_env", use_container_width=True):
+                        if "@" not in novo_email or "." not in novo_email:
+                            st.error("Informe um e-mail válido.")
+                        else:
+                            try:
+                                admin_cli = _criar_cliente_admin_supabase()
+                                usr_ex = _buscar_usuario_supabase_por_email(admin_cli, novo_email) if admin_cli else None
+                                if usr_ex is not None:
+                                    app_meta_ex = getattr(usr_ex, "app_metadata", None) or {}
+                                    provs_ex = [str(p).lower() for p in (app_meta_ex.get("providers") or [])] if isinstance(app_meta_ex, dict) else []
+                                    if provs_ex and "email" not in provs_ex:
+                                        st.error("Esse e-mail já possui conta (Google). Use 'Entrar com Google' ou a aba 'Recuperar Senha' para definir uma senha.")
+                                    else:
+                                        st.error("Esse e-mail já possui conta cadastrada. Use Entrar ou Recuperar Senha.")
+                                else:
+                                    pt_ant = _obter_codigo_auth("cadastro", novo_email) or {}
+                                    if time.time() - float(pt_ant.get("enviado_em", 0.0) or 0.0) < 60:
+                                        st.warning("Aguarde 1 minuto antes de solicitar outro código.")
+                                    else:
+                                        codigo_6 = f"{secrets.randbelow(1_000_000):06d}"
+                                        _armazenar_codigo_auth("cadastro", novo_email, codigo_6, ttl_seg=900)
+                                        try:
+                                            enviar_email_codigo_verificacao(novo_email, codigo_6, finalidade="cadastro", minutos=15)
+                                        except Exception:
+                                            _remover_codigo_auth("cadastro", novo_email)
+                                            raise
+                                        st.success("Código enviado! Confira sua caixa de entrada e o spam (válido por 15 min).")
+                            except Exception:
+                                st.error("Erro ao enviar o e-mail. Confira as configurações SMTP e SUPABASE_SERVICE_ROLE_KEY nos Secrets.")
+
+                    with st.form("form_signup_email", border=False):
+                        cod_up = st.text_input("Código (6 dígitos)", placeholder="000000", key="cg_up_cod").strip()
+                        nova_senha = st.text_input("Crie uma senha (mín. 6 caracteres)", type="password", key="cg_up_sn")
+                        conf_senha = st.text_input("Confirme a senha", type="password", key="cg_up_sc")
+                        enviar_cad = st.form_submit_button("Confirmar e Criar Conta", type="primary", use_container_width=True)
+                        if enviar_cad:
+                            if "@" not in novo_email or "." not in novo_email:
+                                st.error("Informe um e-mail válido acima.")
+                            elif not cod_up:
+                                st.error("Informe o código de 6 dígitos enviado para o seu e-mail.")
+                            elif len(nova_senha) < 6:
+                                st.error("A senha deve ter pelo menos 6 caracteres.")
+                            elif nova_senha != conf_senha:
+                                st.error("As senhas não coincidem.")
                             else:
-                                st.success("Cadastro realizado! Verifique sua caixa de entrada para confirmar o e-mail antes de entrar.")
-                        except Exception as exc:
-                            st.error(f"Erro ao cadastrar: {exc}")
+                                try:
+                                    pt = _obter_codigo_auth("cadastro", novo_email)
+                                    if not pt or not pt.get("hash"):
+                                        st.error("Código inválido ou expirado. Clique em Enviar código acima.")
+                                    elif time.time() > float(pt.get("exp", 0.0) or 0.0):
+                                        _remover_codigo_auth("cadastro", novo_email)
+                                        st.error("Código expirado. Clique em Enviar código acima.")
+                                    elif int(pt.get("tentativas", 0) or 0) >= 5:
+                                        _remover_codigo_auth("cadastro", novo_email)
+                                        st.error("Muitas tentativas inválidas. Clique em Enviar código acima.")
+                                    elif not verificar_codigo_auth(cod_up, pt.get("salt", ""), pt.get("hash", "")):
+                                        pt["tentativas"] = int(pt.get("tentativas", 0) or 0) + 1
+                                        if pt["tentativas"] >= 5:
+                                            _remover_codigo_auth("cadastro", novo_email)
+                                        st.error("Código incorreto.")
+                                    else:
+                                        admin_cli = _criar_cliente_admin_supabase()
+                                        if not admin_cli:
+                                            st.error("SUPABASE_SERVICE_ROLE_KEY não configurada nos Secrets.")
+                                        elif _buscar_usuario_supabase_por_email(admin_cli, novo_email) is not None:
+                                            _remover_codigo_auth("cadastro", novo_email)
+                                            st.error("Esse e-mail já possui conta cadastrada.")
+                                        else:
+                                            admin_cli.auth.admin.create_user(
+                                                {
+                                                    "email": novo_email,
+                                                    "password": nova_senha,
+                                                    "email_confirm": True,
+                                                }
+                                            )
+                                            _remover_codigo_auth("cadastro", novo_email)
+                                            client = criar_cliente_supabase_sessao(url, key)
+                                            resp = client.auth.sign_in_with_password({"email": novo_email, "password": nova_senha})
+                                            if resp.session and resp.user:
+                                                registrar_sessao_ativa(resp.user, resp.session, client, recarregar_projetos=True)
+                                            st.success("Conta criada e e-mail confirmado com sucesso!")
+                                            st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Erro ao criar conta: {exc}")
 
         with aba_recuperar:
-            with st.form("form_reset_senha"):
-                email_rec = st.text_input("E-mail cadastrado", placeholder="seu@email.com")
-                enviar_rec = st.form_submit_button("Enviar link de recuperação", use_container_width=True)
-                if enviar_rec:
-                    if not email_rec or "@" not in email_rec:
-                        st.error("Informe um e-mail válido.")
-                    else:
-                        try:
-                            client = criar_cliente_supabase_sessao(url, key)
-                            client.auth.reset_password_for_email(
-                                email_rec.strip(),
-                                options={"redirect_to": redirect_url},
-                            )
-                            st.success("Se o e-mail estiver cadastrado, enviamos as instruções de redefinição!")
-                        except Exception as exc:
-                            st.error(f"Erro ao solicitar recuperação: {exc}")
+            if faltando_email:
+                st.warning(
+                    "📧 Para recuperar senha por código no e-mail, adicione no **topo** dos **Secrets** "
+                    "(antes de `[supabase]` / `[app]`): "
+                    + ", ".join(f"`{k}`" for k in faltando_email)
+                    + " *(e opcionalmente `SMTP_PORT` e `SMTP_FROM`)*."
+                )
+            else:
+                with st.container(border=True):
+                    email_rec = st.text_input(
+                        "E-mail cadastrado",
+                        placeholder="seu@email.com",
+                        key="cg_rec_em",
+                    ).strip().lower()
+                    if st.button("Enviar código", key="cg_rec_btn_env", use_container_width=True):
+                        if not email_rec or "@" not in email_rec or "." not in email_rec:
+                            st.error("Informe um e-mail válido.")
+                        else:
+                            try:
+                                rt_ant = _obter_codigo_auth("recuperacao", email_rec) or {}
+                                if time.time() - float(rt_ant.get("enviado_em", 0.0) or 0.0) < 60:
+                                    st.warning("Aguarde 1 minuto antes de solicitar outro código.")
+                                else:
+                                    admin_cli = _criar_cliente_admin_supabase()
+                                    usr_r = _buscar_usuario_supabase_por_email(admin_cli, email_rec) if admin_cli else None
+                                    if usr_r is not None:
+                                        codigo_6 = f"{secrets.randbelow(1_000_000):06d}"
+                                        _armazenar_codigo_auth("recuperacao", email_rec, codigo_6, ttl_seg=900)
+                                        try:
+                                            enviar_email_codigo_verificacao(email_rec, codigo_6, finalidade="recuperacao", minutos=15)
+                                        except Exception:
+                                            _remover_codigo_auth("recuperacao", email_rec)
+                                            raise
+                                    st.success("Se o e-mail estiver cadastrado, enviamos um código de 6 dígitos (válido por 15 min).")
+                            except Exception:
+                                st.error("Erro ao enviar o e-mail. Confira as configurações SMTP e SUPABASE_SERVICE_ROLE_KEY nos Secrets.")
+
+                    with st.form("form_reset_senha", border=False):
+                        cod_rec = st.text_input("Código (6 dígitos)", placeholder="000000", key="cg_rec_cod").strip()
+                        sn_r1 = st.text_input("Nova senha (mín. 6 caracteres)", type="password", key="cg_rec_sn1")
+                        sn_r2 = st.text_input("Confirme a nova senha", type="password", key="cg_rec_sn2")
+                        enviar_rec = st.form_submit_button("Redefinir Senha", type="primary", use_container_width=True)
+                        if enviar_rec:
+                            if not email_rec or "@" not in email_rec or "." not in email_rec:
+                                st.error("Informe um e-mail válido acima.")
+                            elif not cod_rec:
+                                st.error("Informe o código recebido no e-mail.")
+                            elif len(sn_r1) < 6:
+                                st.error("A nova senha deve ter pelo menos 6 caracteres.")
+                            elif sn_r1 != sn_r2:
+                                st.error("As senhas não coincidem.")
+                            else:
+                                try:
+                                    rt = _obter_codigo_auth("recuperacao", email_rec)
+                                    if not rt or not rt.get("hash"):
+                                        st.error("Código inválido ou expirado. Clique em Enviar código acima.")
+                                    elif time.time() > float(rt.get("exp", 0.0) or 0.0):
+                                        _remover_codigo_auth("recuperacao", email_rec)
+                                        st.error("Código expirado. Clique em Enviar código acima.")
+                                    elif int(rt.get("tentativas", 0) or 0) >= 5:
+                                        _remover_codigo_auth("recuperacao", email_rec)
+                                        st.error("Muitas tentativas inválidas. Clique em Enviar código acima.")
+                                    elif not verificar_codigo_auth(cod_rec, rt.get("salt", ""), rt.get("hash", "")):
+                                        rt["tentativas"] = int(rt.get("tentativas", 0) or 0) + 1
+                                        if rt["tentativas"] >= 5:
+                                            _remover_codigo_auth("recuperacao", email_rec)
+                                        st.error("Código incorreto.")
+                                    else:
+                                        admin_cli = _criar_cliente_admin_supabase()
+                                        usr_r = _buscar_usuario_supabase_por_email(admin_cli, email_rec) if admin_cli else None
+                                        if not admin_cli or usr_r is None:
+                                            _remover_codigo_auth("recuperacao", email_rec)
+                                            st.error("Não foi possível localizar a conta para redefinir a senha.")
+                                        else:
+                                            admin_cli.auth.admin.update_user_by_id(
+                                                str(usr_r.id),
+                                                {"password": sn_r1, "email_confirm": True},
+                                            )
+                                            _remover_codigo_auth("recuperacao", email_rec)
+                                            client = criar_cliente_supabase_sessao(url, key)
+                                            resp = client.auth.sign_in_with_password({"email": email_rec, "password": sn_r1})
+                                            if resp.session and resp.user:
+                                                registrar_sessao_ativa(resp.user, resp.session, client, recarregar_projetos=True)
+                                            st.success("Senha redefinida com sucesso!")
+                                            st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Erro ao redefinir a senha: {exc}")
 
 
 @st.dialog("🔑 Trocar Senha")
