@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import html
 import inspect
 import io
@@ -7,6 +8,7 @@ import math
 import os
 import re
 import time
+import secrets
 import uuid
 from datetime import datetime
 import unicodedata
@@ -740,6 +742,180 @@ def ler_secrets_supabase() -> Tuple[Optional[str], Optional[str], str]:
     if key:
         key = str(key).strip()
     return url, key, redirect_url
+
+
+def _ler_secret_flex(chave: str, default: Any = None) -> Any:
+    """Lê chave no topo dos Secrets ou em seções comuns ([smtp], [supabase])."""
+    try:
+        if chave in st.secrets:
+            return st.secrets[chave]
+    except Exception:
+        pass
+    chave_low = chave.lower()
+    for sec, aliases in (
+        ("smtp", (chave, chave_low, chave_low.replace("smtp_", ""))),
+        ("auth", (chave,)),
+    ):
+        try:
+            bloco = st.secrets.get(sec)
+            if isinstance(bloco, dict):
+                for al in aliases:
+                    if al in bloco and bloco[al] not in (None, ""):
+                        return bloco[al]
+        except Exception:
+            pass
+    return default
+
+
+def ler_service_role_supabase() -> Optional[str]:
+    val = None
+    try:
+        if "supabase" in st.secrets:
+            sb = st.secrets["supabase"]
+            val = sb.get("service_role_key") or sb.get("service_role")
+        if not val:
+            val = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY") or st.secrets.get("SUPABASE_SERVICE_ROLE")
+    except Exception:
+        val = None
+    return str(val).strip() if val else None
+
+
+def smtp_configurado() -> bool:
+    return bool(
+        str(_ler_secret_flex("SMTP_HOST", "") or "").strip()
+        and str(_ler_secret_flex("SMTP_USER", "") or "").strip()
+        and str(_ler_secret_flex("SMTP_PASS", "") or "").strip()
+    )
+
+
+def secrets_faltando_codigo_email() -> List[str]:
+    faltando: List[str] = []
+    if not str(_ler_secret_flex("SMTP_HOST", "") or "").strip():
+        faltando.append("SMTP_HOST")
+    if not str(_ler_secret_flex("SMTP_USER", "") or "").strip():
+        faltando.append("SMTP_USER")
+    if not str(_ler_secret_flex("SMTP_PASS", "") or "").strip():
+        faltando.append("SMTP_PASS")
+    if not ler_service_role_supabase():
+        faltando.append("SUPABASE_SERVICE_ROLE_KEY")
+    return faltando
+
+
+def hash_codigo_auth(codigo: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", codigo.encode("utf-8"), salt, 100_000)
+    return salt.hex(), dk.hex()
+
+
+def verificar_codigo_auth(codigo: str, salt_hex: str, hash_salvo: str) -> bool:
+    if not salt_hex or not hash_salvo:
+        return False
+    _, novo_hash = hash_codigo_auth(codigo, salt_hex)
+    return hmac.compare_digest(novo_hash, hash_salvo)
+
+
+def _armazenar_codigo_auth(finalidade: str, email: str, codigo: str, ttl_seg: int = 900) -> None:
+    store = obter_infra_supabase().setdefault("auth_codes", {})
+    agora = time.time()
+    expirados = [k for k, v in store.items() if not isinstance(v, dict) or agora > float(v.get("exp", 0.0) or 0.0)]
+    for k in expirados:
+        store.pop(k, None)
+    salt_h, hash_h = hash_codigo_auth(codigo)
+    store[(finalidade, email.strip().lower())] = {
+        "salt": salt_h,
+        "hash": hash_h,
+        "exp": agora + ttl_seg,
+        "tentativas": 0,
+        "enviado_em": agora,
+    }
+
+
+def _obter_codigo_auth(finalidade: str, email: str) -> Optional[Dict[str, Any]]:
+    store = obter_infra_supabase().setdefault("auth_codes", {})
+    return store.get((finalidade, email.strip().lower()))
+
+
+def _remover_codigo_auth(finalidade: str, email: str) -> None:
+    store = obter_infra_supabase().setdefault("auth_codes", {})
+    store.pop((finalidade, email.strip().lower()), None)
+
+
+def enviar_email_codigo_verificacao(
+    email_dest: str,
+    codigo: str,
+    finalidade: str = "recuperacao",
+    minutos: int = 15,
+) -> None:
+    import smtplib
+    from email.message import EmailMessage
+
+    host = str(_ler_secret_flex("SMTP_HOST", "") or "").strip()
+    port_raw = _ler_secret_flex("SMTP_PORT", 587)
+    try:
+        port = int(port_raw) if port_raw not in (None, "") else 587
+    except Exception:
+        port = 587
+    user = str(_ler_secret_flex("SMTP_USER", "") or "").strip()
+    pwd = str(_ler_secret_flex("SMTP_PASS", "") or "").strip()
+    if "gmail" in host.lower():
+        pwd = "".join(pwd.split())
+    remetente = str(_ler_secret_flex("SMTP_FROM", "") or user).strip()
+    ssl_cfg = _ler_secret_flex("SMTP_USE_SSL", None)
+    usar_ssl = (port == 465) if ssl_cfg is None else str(ssl_cfg).strip().lower() in ("1", "true", "sim", "yes")
+
+    if finalidade == "cadastro":
+        assunto = "Estúdio de Gráficos IA — Código para confirmar seu e-mail"
+        acao_txt = "a criação da sua conta e senha no Estúdio de Gráficos IA"
+    else:
+        assunto = "Estúdio de Gráficos IA — Código para recuperação de senha"
+        acao_txt = "a redefinição de senha da sua conta no Estúdio de Gráficos IA"
+
+    msg = EmailMessage()
+    msg["Subject"] = assunto
+    msg["From"] = remetente
+    msg["To"] = email_dest
+    msg.set_content(
+        "Olá,\n\n"
+        f"Você solicitou {acao_txt}.\n\n"
+        f"Seu código de verificação é: {codigo}\n\n"
+        f"Este código expira em {minutos} minutos.\n"
+        "Se você não fez esta solicitação, pode ignorar este e-mail com segurança.\n"
+    )
+
+    if usar_ssl:
+        with smtplib.SMTP_SSL(host, port, timeout=20) as srv:
+            srv.login(user, pwd)
+            srv.send_message(msg)
+    else:
+        with smtplib.SMTP(host, port, timeout=20) as srv:
+            srv.ehlo()
+            srv.starttls()
+            srv.ehlo()
+            srv.login(user, pwd)
+            srv.send_message(msg)
+
+
+def _criar_cliente_admin_supabase() -> Optional[Any]:
+    url, _, _ = ler_secrets_supabase()
+    srv_key = ler_service_role_supabase()
+    if not SUPABASE_DISPONIVEL or not url or not srv_key:
+        return None
+    opts = ClientOptions(auto_refresh_token=False, persist_session=False)
+    return create_client(url, srv_key, options=opts)
+
+
+def _buscar_usuario_supabase_por_email(admin_client: Any, email: str) -> Optional[Any]:
+    alvo = email.strip().lower()
+    per_page = 1000
+    for page in range(1, 11):
+        resp = admin_client.auth.admin.list_users(page=page, per_page=per_page)
+        lote = getattr(resp, "users", resp) or []
+        for u in lote:
+            if str(getattr(u, "email", "") or "").strip().lower() == alvo:
+                return u
+        if len(lote) < per_page:
+            break
+    return None
 
 
 def criar_cliente_supabase_sessao(
@@ -5204,6 +5380,70 @@ def renderizar_tela_login() -> None:
                             st.error(f"Erro ao solicitar recuperação: {exc}")
 
 
+@st.dialog("🔑 Trocar Senha")
+def modal_trocar_senha() -> None:
+    auth_user = st.session_state.get("auth_user") or {}
+    email_raw = str(auth_user.get("email") or "").strip().lower()
+    if not email_raw or auth_user.get("modo_local"):
+        st.warning("Faça login com sua conta na nuvem para alterar a senha.")
+        return
+
+    url, key, _ = ler_secrets_supabase()
+    client = obter_cliente_autenticado()
+    if not url or not key or not client:
+        st.error("Sessão expirada. Saia e entre novamente para trocar a senha.")
+        return
+
+    providers: List[str] = []
+    try:
+        u_resp = client.auth.get_user()
+        u_obj = getattr(u_resp, "user", None)
+        app_meta = getattr(u_obj, "app_metadata", None) or {}
+        if isinstance(app_meta, dict):
+            raw_prov = app_meta.get("providers") or []
+            if isinstance(raw_prov, list):
+                providers = [str(p).lower() for p in raw_prov]
+            elif app_meta.get("provider"):
+                providers = [str(app_meta["provider"]).lower()]
+    except Exception:
+        providers = []
+
+    tem_senha_email = ("email" in providers) if providers else True
+    st.caption(f"Conta: **{email_raw}**")
+    if not tem_senha_email:
+        st.info("Você entrou com **Google** e ainda não possui senha local. Defina uma abaixo se quiser também entrar com e-mail e senha.")
+
+    with st.form("cg_modal_form_trocar_senha"):
+        sn_atual = ""
+        if tem_senha_email:
+            sn_atual = st.text_input("Senha atual:", type="password", key="cg_mod_sn_atual")
+        sn_nova = st.text_input("Nova senha (mín. 6 caracteres):", type="password", key="cg_mod_sn_nova")
+        sn_conf = st.text_input("Confirme a nova senha:", type="password", key="cg_mod_sn_conf")
+        ok_sn = st.form_submit_button("💾 Salvar nova senha", type="primary", use_container_width=True)
+        if ok_sn:
+            if tem_senha_email and not sn_atual:
+                st.error("Informe sua senha atual.")
+            elif len(sn_nova) < 6:
+                st.error("A nova senha deve ter pelo menos 6 caracteres.")
+            elif sn_nova != sn_conf:
+                st.error("A confirmação não coincide com a nova senha.")
+            elif tem_senha_email and sn_nova == sn_atual:
+                st.error("A nova senha deve ser diferente da senha atual.")
+            else:
+                try:
+                    if tem_senha_email:
+                        chk_client = criar_cliente_supabase_sessao(url, key)
+                        chk_client.auth.sign_in_with_password({"email": email_raw, "password": sn_atual})
+                    client.auth.update_user({"password": sn_nova})
+                    st.success("Senha atualizada com sucesso!")
+                except Exception as exc:
+                    msg_err = str(exc).lower()
+                    if "invalid login" in msg_err or "invalid_credentials" in msg_err:
+                        st.error("Senha atual incorreta.")
+                    else:
+                        st.error(f"Erro ao atualizar a senha: {exc}")
+
+
 # ==============================================================================
 # 10. APLICAÇÃO PRINCIPAL (USUÁRIO LOGADO)
 # ==============================================================================
@@ -5230,6 +5470,9 @@ def renderizar_app_principal() -> None:
         )
     with h2:
         st.write("")
+        if not eh_local:
+            if st.button("🔑 Trocar Senha", use_container_width=True, key="btn_trocar_senha_top"):
+                modal_trocar_senha()
         if st.button("🚪 Sair (Logout)", use_container_width=True):
             fazer_logout()
         if st.session_state.get("historico_versoes"):
