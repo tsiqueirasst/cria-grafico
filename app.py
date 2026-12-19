@@ -46,9 +46,12 @@ CSS_GLOBAL = """
     html, body, [data-testid="stAppViewContainer"], [data-testid="stMain"], .block-container {
         overflow-anchor: none !important;
     }
+    header[data-testid="stHeader"] {
+        background: transparent !important;
+    }
     [data-testid="stMainBlockContainer"],
     .block-container {
-        padding-top: 2.1rem;
+        padding-top: 4.2rem !important;
         padding-bottom: 8rem !important;
         max-width: 1440px;
         overflow: visible !important;
@@ -130,7 +133,7 @@ CSS_GLOBAL = """
     }
     .cg-login-hero {
         text-align: center;
-        padding: 10px 12px 22px 12px;
+        padding: 18px 12px 22px 12px;
         max-width: 620px;
         margin: 0 auto;
     }
