@@ -3899,6 +3899,68 @@ def calcular_dimensoes_ideais_grafico(qtd_pts: int, tem_barra_horiz: bool, eh_ca
     return alt, larg
 
 
+def _calcular_variacao_yoy(
+    df_plot: pd.DataFrame,
+    col_y: str,
+    eixo_x: str,
+) -> Tuple[List[str], List[str], List[str]]:
+    """Calcula variação % em relação ao período anterior (ordenada cronologicamente se Eixo X for numérico)."""
+    n = len(df_plot)
+    if n == 0 or col_y not in df_plot.columns:
+        return ([""] * n, [""] * n, ["#CBD5E1"] * n)
+
+    vals = pd.to_numeric(df_plot[col_y], errors="coerce")
+    x_num = (
+        pd.to_numeric(df_plot[eixo_x], errors="coerce")
+        if (eixo_x and eixo_x in df_plot.columns)
+        else pd.Series(dtype=float)
+    )
+    usar_ordem_x = (
+        not x_num.empty
+        and int(x_num.notna().sum()) >= max(2, int(n * 0.8))
+        and int(x_num.nunique(dropna=True)) == int(x_num.notna().sum())
+    )
+    if usar_ordem_x:
+        ordem_pos = x_num.sort_values(ascending=True, na_position="last", kind="mergesort").index
+        vals_ord = vals.loc[ordem_pos]
+        prev_ord = vals_ord.shift(1)
+        pct_ord = pd.Series(index=ordem_pos, dtype=float)
+        mask_ok = vals_ord.notna() & prev_ord.notna() & (prev_ord != 0)
+        pct_ord.loc[mask_ok] = ((vals_ord.loc[mask_ok] - prev_ord.loc[mask_ok]) / prev_ord.loc[mask_ok].abs()) * 100.0
+        pcts = pct_ord.reindex(df_plot.index)
+    else:
+        prev = vals.shift(1)
+        pcts = pd.Series(index=df_plot.index, dtype=float)
+        mask_ok = vals.notna() & prev.notna() & (prev != 0)
+        pcts.loc[mask_ok] = ((vals.loc[mask_ok] - prev.loc[mask_ok]) / prev.loc[mask_ok].abs()) * 100.0
+
+    plain_list: List[str] = []
+    hover_list: List[str] = []
+    cores_list: List[str] = []
+    for v in pcts.tolist():
+        if v is None or pd.isna(v) or not math.isfinite(float(v)):
+            plain_list.append("")
+            hover_list.append("")
+            cores_list.append("#CBD5E1")
+            continue
+        fv = float(v)
+        if abs(fv) < 0.05:
+            plain_list.append("0,0%")
+            hover_list.append(" · <span style='color:#94A3B8'><b>= 0,0%</b> vs ant.</span>")
+            cores_list.append("#94A3B8")
+        elif fv > 0:
+            t = f"+{fv:,.0f}%".replace(",", ".") if abs(fv) >= 100 else f"+{fv:.1f}%".replace(".", ",")
+            plain_list.append(t)
+            hover_list.append(f" · <span style='color:#4ADE80'><b>▲ {t}</b> vs ant.</span>")
+            cores_list.append("#4ADE80")
+        else:
+            t = f"{fv:,.0f}%".replace(",", ".") if abs(fv) >= 100 else f"{fv:.1f}%".replace(".", ",")
+            plain_list.append(t)
+            hover_list.append(f" · <span style='color:#FB7185'><b>▼ {t}</b> vs ant.</span>")
+            cores_list.append("#FB7185")
+    return plain_list, hover_list, cores_list
+
+
 def construir_figura_plotly(
     df_base: pd.DataFrame,
     estudio: Dict[str, Any],
@@ -4119,6 +4181,32 @@ def construir_figura_plotly(
             if s0.get("colorir_por_sinal")
             else cor_eixo_esq
         )
+        var_yoy_h = bool(s0.get("mostrar_var_yoy"))
+        if var_yoy_h:
+            var_plain_h, var_hover_h, var_cores_h = _calcular_variacao_yoy(df_plot, s0["coluna"], eixo_x)
+            if mostrar_rotulos:
+                meta_h = col_map.get(s0["coluna"])
+                vals_fmt_h = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_h) if pd.notna(v) else "").tolist()
+                txt_h: Any = [f"{vf} ({vp})" if (vf and vp) else (vf or vp) for vf, vp in zip(vals_fmt_h, var_plain_h)]
+                tfont_h: Optional[Dict[str, Any]] = None
+            else:
+                txt_h = var_plain_h
+                tfont_h = dict(color=var_cores_h, size=10)
+            bar_h_kw: Dict[str, Any] = dict(
+                text=txt_h,
+                textposition="outside" if not mostrar_rotulos else "auto",
+                cliponaxis=False if not mostrar_rotulos else True,
+                customdata=var_hover_h,
+                hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b>%{customdata}<extra></extra>",
+            )
+            if tfont_h:
+                bar_h_kw["textfont"] = tfont_h
+        else:
+            bar_h_kw = dict(
+                text=y_trans.round(2) if mostrar_rotulos else None,
+                textposition="auto" if mostrar_rotulos else None,
+                hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
+            )
         fig = go.Figure(
             data=[
                 go.Bar(
@@ -4127,9 +4215,7 @@ def construir_figura_plotly(
                     orientation="h",
                     name=lbl,
                     marker_color=cores_h,
-                    text=y_trans.round(2) if mostrar_rotulos else None,
-                    textposition="auto" if mostrar_rotulos else None,
-                    hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
+                    **bar_h_kw,
                 )
             ]
         )
@@ -4190,10 +4276,32 @@ def construir_figura_plotly(
                     tipo_eixo_dir = (col_map.get(col_y) or {}).get("type", "")
 
             meta_s = col_map.get(col_y)
-            if mostrar_rotulos:
+            var_yoy_ativo = bool(s.get("mostrar_var_yoy"))
+            var_hover_s: Optional[List[str]] = None
+            tfont_var: Optional[Dict[str, Any]] = None
+            if var_yoy_ativo:
+                var_plain_s, var_hover_s, var_cores_s = _calcular_variacao_yoy(df_plot, col_y, eixo_x)
+                if mostrar_rotulos:
+                    vals_fmt_s = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "").tolist()
+                    txt_lbl: Any = [
+                        (f"{vf}<br>{vp}" if (vf and vp) else (vf or vp))
+                        for vf, vp in zip(vals_fmt_s, var_plain_s)
+                    ]
+                else:
+                    txt_lbl = var_plain_s
+                    tfont_var = dict(color=var_cores_s, size=10)
+            elif mostrar_rotulos:
                 txt_lbl = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "")
             else:
                 txt_lbl = None
+
+            exibir_texto_s = bool(mostrar_rotulos or var_yoy_ativo)
+            extra_txt_kw: Dict[str, Any] = {}
+            if tfont_var and not usar_webgl:
+                extra_txt_kw["textfont"] = tfont_var
+            if var_hover_s is not None:
+                extra_txt_kw["customdata"] = var_hover_s
+            suf_ht = "%{customdata}" if var_hover_s is not None else ""
 
             cores_barras = (
                 [("#22C55E" if (pd.notna(v) and float(v) >= 0) else "#EF4444") for v in y_trans]
@@ -4202,6 +4310,7 @@ def construir_figura_plotly(
             )
 
             if tipo_s == "Barras Horizontais":
+                bar_pos_h = ("outside" if (var_yoy_ativo and not mostrar_rotulos) else "auto") if exibir_texto_s else None
                 fig.add_trace(
                     go.Bar(
                         y=x_vals,
@@ -4211,12 +4320,15 @@ def construir_figura_plotly(
                         marker=dict(color=cores_barras, opacity=(0.82 if tem_linha_ou_disp else 1.0)),
                         zorder=1,
                         text=txt_lbl,
-                        textposition="auto" if mostrar_rotulos else None,
-                        hovertemplate="<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>",
+                        textposition=bar_pos_h,
+                        cliponaxis=False if (var_yoy_ativo and not mostrar_rotulos) else True,
+                        hovertemplate=f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>",
+                        **extra_txt_kw,
                     ),
                     secondary_y=eixo_sec,
                 )
             elif tipo_s == "Barras Verticais":
+                bar_pos_v = ("outside" if (var_yoy_ativo and not mostrar_rotulos) else "auto") if exibir_texto_s else None
                 fig.add_trace(
                     go.Bar(
                         x=x_vals,
@@ -4225,27 +4337,34 @@ def construir_figura_plotly(
                         marker=dict(color=cores_barras, opacity=(0.82 if tem_linha_ou_disp else 1.0)),
                         zorder=1,
                         text=txt_lbl,
-                        textposition="auto" if mostrar_rotulos else None,
-                        hovertemplate="<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>",
+                        textposition=bar_pos_v,
+                        cliponaxis=False if (var_yoy_ativo and not mostrar_rotulos) else True,
+                        hovertemplate=f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>",
+                        **extra_txt_kw,
                     ),
                     secondary_y=eixo_sec,
                 )
             elif tipo_s == "Área":
                 px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
-                ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
+                ht_v = (
+                    f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
+                    if tem_barra_horiz
+                    else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
+                )
                 fig.add_trace(
                     go.Scatter(
                         x=px_v,
                         y=py_v,
                         name=lbl,
-                        mode="lines+text" if mostrar_rotulos else "lines",
+                        mode="lines+text" if exibir_texto_s else "lines",
                         fill="tozerox" if tem_barra_horiz else "tozeroy",
                         line=dict(color=cor_s, width=2.4),
                         zorder=2,
                         text=txt_lbl,
-                        textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
+                        textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
                         connectgaps=conectar_lacunas,
                         hovertemplate=ht_v,
+                        **({k: v for k, v in extra_txt_kw.items() if k != "textfont" or not usar_webgl}),
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -4257,40 +4376,50 @@ def construir_figura_plotly(
                     vmax_b = v_abs.max()
                     tamanhos = ((v_abs / vmax_b) * 32 + 8).tolist() if vmax_b > 0 else 14
                 px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
-                ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
+                ht_v = (
+                    f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
+                    if tem_barra_horiz
+                    else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
+                )
                 extra_z = {"zorder": 10} if not usar_webgl else {}
                 fig.add_trace(
                     scatter_cls(
                         x=px_v,
                         y=py_v,
                         name=lbl,
-                        mode="markers+text" if (mostrar_rotulos and not usar_webgl) else "markers",
+                        mode="markers+text" if (exibir_texto_s and not usar_webgl) else "markers",
                         marker=dict(color=cor_s, size=tamanhos, opacity=0.88),
                         text=txt_lbl if not usar_webgl else None,
-                        textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
+                        textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
                         hovertemplate=ht_v,
                         **extra_z,
+                        **extra_txt_kw,
                     ),
                     secondary_y=eixo_sec,
                 )
             else:
                 scatter_cls = go.Scattergl if usar_webgl else go.Scatter
                 px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
-                ht_v = "<b>%{y}</b><br>%{fullData.name}: <b>%{x}</b><extra></extra>" if tem_barra_horiz else "<b>%{x}</b><br>%{fullData.name}: <b>%{y}</b><extra></extra>"
+                ht_v = (
+                    f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
+                    if tem_barra_horiz
+                    else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
+                )
                 extra_z = {"zorder": 10} if not usar_webgl else {}
                 fig.add_trace(
                     scatter_cls(
                         x=px_v,
                         y=py_v,
                         name=lbl,
-                        mode="lines+markers+text" if (mostrar_rotulos and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
+                        mode="lines+markers+text" if (exibir_texto_s and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
                         line=dict(color=cor_s, width=(3.0 if tem_barras_mix else 2.6)),
                         marker=dict(size=(7 if tem_barras_mix else 6)),
                         text=txt_lbl if not usar_webgl else None,
-                        textposition="middle right" if (mostrar_rotulos and tem_barra_horiz) else ("top center" if mostrar_rotulos else None),
+                        textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
                         connectgaps=conectar_lacunas,
                         hovertemplate=ht_v,
                         **extra_z,
+                        **extra_txt_kw,
                     ),
                     secondary_y=eixo_sec,
                 )
@@ -5750,13 +5879,27 @@ def renderizar_estudio_grafico() -> None:
                     cor_sel = sc5.color_picker(f"Cor {idx_s + 1}", value=s.get("cor") or "#38BDF8", key=f"ser_cor_{idx_s}_{gseq}")
                     cor_sinal_sel = False
                     if t_sel in ("Barras Verticais", "Barras Horizontais"):
-                        cor_sinal_sel = st.toggle(
+                        tog_c1, tog_c2 = st.columns(2)
+                        cor_sinal_sel = tog_c1.toggle(
                             f"🟢🔴 Série {idx_s + 1}: Verde ≥ 0 / Vermelho < 0",
                             value=bool(s.get("colorir_por_sinal")),
                             key=f"ser_sinal_{idx_s}_{gseq}",
                             help="Colore automaticamente barras positivas de verde (superávit/alta) e negativas de vermelho (déficit/queda).",
                         )
-                    novas_series.append({"coluna": c_sel, "tipo": t_sel, "ordem": o_sel, "eixo_y": e_sel, "cor": cor_sel, "colorir_por_sinal": cor_sinal_sel})
+                        var_yoy_sel = tog_c2.toggle(
+                            f"📈 Série {idx_s + 1}: Var. % ano anterior",
+                            value=bool(s.get("mostrar_var_yoy")),
+                            key=f"ser_yoy_{idx_s}_{gseq}",
+                            help="Mostra quantos % o indicador subiu (verde ▲) ou desceu (vermelho ▼) em relação ao ano/período anterior, no gráfico e ao passar o mouse.",
+                        )
+                    else:
+                        var_yoy_sel = st.toggle(
+                            f"📈 Série {idx_s + 1}: Var. % ano anterior",
+                            value=bool(s.get("mostrar_var_yoy")),
+                            key=f"ser_yoy_{idx_s}_{gseq}",
+                            help="Mostra quantos % o indicador subiu (verde ▲) ou desceu (vermelho ▼) em relação ao ano/período anterior, no gráfico e ao passar o mouse.",
+                        )
+                    novas_series.append({"coluna": c_sel, "tipo": t_sel, "ordem": o_sel, "eixo_y": e_sel, "cor": cor_sel, "colorir_por_sinal": cor_sinal_sel, "mostrar_var_yoy": var_yoy_sel})
 
                 if ord_alterada_idx is not None:
                     salvar_snapshot_undo("Antes de ordenar série do gráfico", config_override=cfg_antes_snap)
