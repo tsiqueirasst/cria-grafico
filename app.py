@@ -3428,7 +3428,14 @@ def renderizar_ponte_tampermonkey(
             if pulados
             else ""
         )
-        st.caption(f"🎯 Fila grátis ({origem_txt}){pul_txt}: {fila_txt}")
+        ativo_txt = f" · ativo: `{modelo_efetivo}`" if modelo_efetivo else ""
+        st.caption(f"🎯 Fila grátis ({origem_txt}){ativo_txt}{pul_txt}: {fila_txt}")
+
+    url_ai = (
+        f"https://aistudio.google.com/prompts/new_chat?model={modelo_efetivo}#tm_estudio_auto=1"
+        if modelo_efetivo
+        else "https://aistudio.google.com/prompts/new_chat#tm_estudio_auto=1"
+    )
 
     sig_hash = hashlib.md5(
         f"{seq}|{modo_envio}|{modelo_efetivo}|{prompt_texto[:250]}|{len(prompt_texto)}|{imgs_sig}".encode("utf-8")
@@ -3447,17 +3454,13 @@ def renderizar_ponte_tampermonkey(
         "pedido_usuario": pedido_usuario.strip(),
         "prompt": prompt_texto,
         "imagens": imgs_validas,
+        "modelo": modelo_efetivo,
         "modelo_modo": modelo_modo,
         "modelo_selecionado": modelo_efetivo,
         "modelos_fila": fila_envio,
+        "url_ai": url_ai,
     }
     json_seguro = json.dumps(payload_bridge, ensure_ascii=False).replace("</", "<\\/")
-
-    url_ai = (
-        f"https://aistudio.google.com/prompts/new_chat?model={modelo_efetivo}#tm_estudio_auto=1"
-        if modelo_efetivo
-        else "https://aistudio.google.com/prompts/new_chat#tm_estudio_auto=1"
-    )
 
     suf_img = f" ({len(imgs_validas)} img)" if imgs_validas else ""
     label_btn = (
@@ -3504,7 +3507,7 @@ def renderizar_ponte_tampermonkey(
     </head>
     <body>
       <script id="cg-estudio-pr-data" type="application/json">{json_seguro}</script>
-      <a id="lnk-ai-cg-estudio" class="btn-ai" href="{url_ai}" target="_blank" rel="noopener noreferrer">{label_btn}</a>
+      <a id="lnk-ai-cg-estudio" class="btn-ai" href="{url_ai}" data-model="{html.escape(modelo_efetivo, quote=True)}" data-model-mode="{html.escape(modelo_modo, quote=True)}" target="_blank" rel="noopener noreferrer">{label_btn}</a>
       <script>
         (function () {{
           var lnk = document.getElementById("lnk-ai-cg-estudio");
