@@ -2304,7 +2304,13 @@ def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Any) -> Tuple[D
     chaves_id = identificar_chaves_identidade(colunas_base)
 
     def _sig_id(row: Dict[str, Any]) -> str:
-        return "|".join(str(row.get(k, "")).strip().lower() for k in chaves_id)
+        partes_sig: List[str] = []
+        for k in chaves_id:
+            s_val = str(row.get(k, "")).strip().lower()
+            if re.fullmatch(r"\d+\.0+", s_val):
+                s_val = s_val.split(".", 1)[0]
+            partes_sig.append(s_val)
+        return "|".join(partes_sig)
 
     indices_existentes: Dict[str, int] = {}
     for idx_row, r in enumerate(dados_atuais):
@@ -3118,9 +3124,10 @@ def montar_prompt_alteracao(
         lista_ents_txt = ", ".join(ents_existentes[:40]) if ents_existentes else val_recorte
         aviso_recorte = (
             f"REFERÊNCIA DE ESCOPO SELECIONADO ({col_recorte} = \"{val_recorte}\"):\n"
-            f"O ESTADO REAL ATUAL abaixo mostra os {len(dados_envio)} registros de \"{val_recorte}\" como referência de estrutura e colunas para manter o prompt enxuto. "
-            f"Os demais {len(dados_completos) - len(dados_envio)} registros dos outros itens/países já estão salvos no Estúdio ({lista_ents_txt}). "
-            f"Se o PEDIDO DO USUÁRIO solicitar adicionar novos itens/países, pesquise e retorne os novos itens solicitados seguindo exatamente as mesmas colunas (sem repetir \"{val_recorte}\" nem os itens já existentes).\n\n"
+            f"O ESTADO REAL ATUAL abaixo mostra os {len(dados_envio)} registros de \"{val_recorte}\" para manter o prompt enxuto. "
+            f"Os demais {len(dados_completos) - len(dados_envio)} registros dos outros itens/países já estão salvos no Estúdio ({lista_ents_txt}) e NÃO serão apagados.\n"
+            f"- Se o PEDIDO DO USUÁRIO for ATUALIZAR/CORRIGIR \"{val_recorte}\": retorne em `\"dados\"` todos os registros atualizados de \"{val_recorte}\" mantendo EXATAMENTE a grafia `{col_recorte}: \"{val_recorte}\"`, as mesmas chaves de colunas e a mesma moeda/unidade (não misture moedas diferentes na mesma coluna). O Estúdio atualizará apenas as linhas de \"{val_recorte}\" sem tocar nos demais registros.\n"
+            f"- Se o PEDIDO DO USUÁRIO for ADICIONAR novos itens/países: pesquise e retorne somente os novos itens solicitados seguindo exatamente as mesmas colunas (sem repetir \"{val_recorte}\" nem os demais itens já existentes).\n\n"
         )
     else:
         aviso_recorte = ""
