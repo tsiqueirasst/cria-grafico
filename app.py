@@ -2834,8 +2834,8 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
 {
   "titulo": "Título analítico claro do tema",
   "resumo_contexto": "Resumo curto explicando o recorte e unidade dos dados",
-  "data_referencia": "Ex: 2025 / Dezembro 2026 / Dados mais recentes",
-  "fontes": ["Fonte oficial 1", "Fonte oficial 2"],
+  "data_referencia": "Ex: Fechamento 2025 / Revisão Dezembro 2026 (indique se o ano atual é parcial)",
+  "fontes": ["Órgão oficial + base/critério + mês/ano da revisão (ex.: IBGE — Contas Nacionais, dez/2026)"],
   "colunas": [
     {
       "key": "identificador_snake_case",
@@ -2945,11 +2945,82 @@ def _renderizar_controles_serie_historica(sufixo_key: str) -> Optional[Dict[str,
     }
 
 
+_OPCOES_METODOLOGIA_IA = [
+    ("oficial", "🏛️ Oficial do país (ex.: IBGE / Banco Central / Tesouro)"),
+    ("internacional", "🌍 Comparável internacional (FMI / Banco Mundial)"),
+    ("auto", "⚖️ Automática (melhor fonte primária + declarar critério)"),
+]
+
+
+def _renderizar_seletor_metodologia_ia(sufixo_key: str) -> str:
+    cods = [m[0] for m in _OPCOES_METODOLOGIA_IA]
+    nomes = {m[0]: m[1] for m in _OPCOES_METODOLOGIA_IA}
+    atual = st.session_state.get("ia_fonte_metodologia", "oficial")
+    idx = cods.index(atual) if atual in cods else 0
+    sel = st.selectbox(
+        "🏛️ Padrão de Fonte / Metodologia",
+        options=cods,
+        index=idx,
+        format_func=lambda c: nomes.get(c, c),
+        key=f"sel_metodologia_ia_{sufixo_key}",
+        on_change=_manter_expander_ia_aberto,
+        help=(
+            "Define qual régua estatística a IA deve priorizar para não misturar números do IBGE/Banco Central "
+            "com métricas diferentes do FMI (ex.: IPCA dez/dez vs inflação média anual)."
+        ),
+    )
+    st.session_state["ia_fonte_metodologia"] = sel
+    return sel
+
+
+def _formatar_regras_verificacao_dados(fonte_metodologia: str = "oficial") -> str:
+    agora = datetime.now()
+    hoje_str = agora.strftime("%d/%m/%Y")
+    ano_atual = agora.year
+    if fonte_metodologia == "internacional":
+        regra_fonte = (
+            "PADRÃO DE FONTE OBRIGATÓRIO — COMPARÁVEL INTERNACIONAL (FMI / Banco Mundial / OCDE):\n"
+            "- Priorize bases padronizadas internacionais (ex.: FMI World Economic Outlook / Fiscal Monitor, Banco Mundial, OCDE) "
+            "para manter a mesma régua contábil entre todos os países.\n"
+            "- Informe explicitamente em `fontes` e `resumo_contexto` a edição/data da base e o critério (ex.: 'inflação média anual' ou 'governo geral')."
+        )
+    elif fonte_metodologia == "auto":
+        regra_fonte = (
+            "PADRÃO DE FONTE OBRIGATÓRIO — FONTE PRIMÁRIA MAIS CONFIÁVEL:\n"
+            "- Use a fonte primária oficial mais recente e confiável disponível para cada indicador.\n"
+            "- NÃO misture metodologias diferentes dentro da mesma coluna (mantenha o mesmo critério em toda a série) e declare explicitamente fonte, critério e mês/ano da revisão."
+        )
+    else:
+        regra_fonte = (
+            "PADRÃO DE FONTE OBRIGATÓRIO — OFICIAL NACIONAL (NÃO MISTURAR COM FMI/BANCO MUNDIAL):\n"
+            "- Para o BRASIL, use prioritariamente:\n"
+            "  * PIB nominal: IBGE (Contas Nacionais, valor revisado/fechado mais recente na moeda nativa R$, nunca projeção antiga).\n"
+            "  * Inflação: IBGE — IPCA acumulado no ano (dezembro contra dezembro), NÃO inflação média anual do FMI.\n"
+            "  * Taxa básica de juros (Selic): Banco Central do Brasil (SGS) — declare no rótulo/resumo se é meta de fim de período ou média anual.\n"
+            "  * Resultado Fiscal Primário e Nominal (% PIB): Banco Central do Brasil (Setor Público Consolidado — ou Tesouro Nacional para Governo Central se pedido explicitamente; declare qual foi usado).\n"
+            "- Para OUTROS países, priorize o órgão estatístico nacional e banco central oficial (use FMI/OCDE somente se o dado nacional oficial não existir, indicando isso claramente em `fontes` e `resumo_contexto`)."
+        )
+
+    return (
+        f"REGRAS DE VERIFICAÇÃO, ATUALIDADE E RIGOR DOS DADOS (DATA ATUAL: {hoje_str}):\n"
+        f"1. ANOS FECHADOS vs. ANO CORRENTE: Para todos os anos anteriores a {ano_atual}, busque EXCLUSIVAMENTE valores efetivos/fechados e revisados mais recentes. "
+        f"É PROIBIDO usar projeções antigas, estimativas preliminares ou números de memória quando já houver fechamento oficial. "
+        f"Para {ano_atual}, deixe explícito em `resumo_contexto` e `data_referencia` se o valor é parcial ou estimativa/projeção.\n"
+        f"2. PROIBIDO INVENTAR OU CHUTAR: Se um número exato não for confirmado pela pesquisa na web (Google Search), retorne `null` em vez de inventar ou interpolar.\n"
+        f"3. {regra_fonte}\n"
+        f"4. CÁLCULO EXATO DE INDICADORES DERIVADOS:\n"
+        f"   - Juros real (% a.a.): use OBRIGATORIAMENTE a equação de Fisher: `((1 + juros/100) / (1 + inflacao/100) - 1) * 100`. PROIBIDO fazer subtração simples (`juros - inflacao`).\n"
+        f"   - Conversão de moeda em séries históricas: se o pedido for em R$ (ou moeda local), busque o valor nativo oficial nessa moeda; se precisar converter de US$, use o câmbio do próprio ano correspondente (nunca um câmbio único de hoje para toda a série).\n"
+        f"5. TRANSPARÊNCIA: Em `fontes`, cite órgão, base e mês/ano da revisão. Em `resumo_contexto`, explicite o critério de cada indicador (ex.: fim de período vs média anual; IPCA dez/dez; Setor Público Consolidado).\n"
+    )
+
+
 def montar_prompt_criacao(
     tema: str,
     qtd_itens: int = 0,
     tem_imagens: bool = False,
     serie_historica_cfg: Optional[Dict[str, Any]] = None,
+    fonte_metodologia: str = "oficial",
 ) -> str:
     regra_qtd = (
         "Quantidade de registros: traga TODOS os registros relevantes existentes para responder ao tema com completude (se for um volume grande de registros ou muitas colunas, entregue em etapas usando o campo 'paginacao' sem omitir itens)."
@@ -2963,12 +3034,14 @@ def montar_prompt_criacao(
         else ""
     )
     bloco_hist = _formatar_instrucao_serie_historica(serie_historica_cfg, eh_alteracao=False)
+    bloco_verif = _formatar_regras_verificacao_dados(fonte_metodologia)
     return (
-        f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados e confiáveis sobre o seguinte tema:\n"
+        f"Ative a pesquisa na web (Google Search) e colete dados reais, atualizados, verificados e metodologicamente consistentes sobre o seguinte tema:\n"
         f"TEMA / OBJETIVO DO GRÁFICO: {tema_clean}\n"
         f"{bloco_hist}"
         f"{bloco_img}"
         f"{regra_qtd}\n\n"
+        f"{bloco_verif}\n"
         f"{CONTRATO_SCHEMA_PROMPT}"
     )
 
@@ -2979,6 +3052,7 @@ def montar_prompt_alteracao(
     filtro_entidade: Optional[Tuple[str, str]] = None,
     serie_historica_cfg: Optional[Dict[str, Any]] = None,
     modo_aplicacao: str = "adicionar",
+    fonte_metodologia: str = "oficial",
 ) -> str:
     est = st.session_state.get("estudio_atual") or {}
     changelog = st.session_state.get("changelog_usuario") or []
@@ -3069,6 +3143,7 @@ def montar_prompt_alteracao(
             "(divididos em lotes leves de 1 a 2 países por etapa via `\"paginacao\"` se for série histórica), sem repetir nem apagar os demais registros já existentes.\n\n"
         )
 
+    bloco_verif = _formatar_regras_verificacao_dados(fonte_metodologia)
     return (
         "Ative a pesquisa na web (Google Search) se precisar buscar novos dados e ATUALIZE este projeto existente.\n\n"
         "ATENÇÃO — REGRA ABSOLUTA DE SINCRONIZAÇÃO:\n"
@@ -3077,6 +3152,7 @@ def montar_prompt_alteracao(
         "Aplique o pedido EXCLUSIVAMENTE a partir do ESTADO REAL ATUAL abaixo, preservando edições manuais e NUNCA recriando colunas que o usuário removeu.\n"
         "Se a tabela atualizada ficar muito extensa (muitos registros ou muitas colunas), use a entrega em etapas ('paginacao') garantindo que todos os registros devidos sejam entregues ao longo das etapas.\n\n"
         f"{regra_incremental}"
+        f"{bloco_verif}\n"
         f"{bloco_img}"
         f"{aviso_recorte}"
         f"HISTÓRICO DE AÇÕES MANUAIS RECENTES DO USUÁRIO (changelog_usuario):\n{changelog_txt}\n\n"
@@ -6803,6 +6879,7 @@ def renderizar_app_principal() -> None:
                 st.radio("📥 Como aplicar a resposta da IA na tabela:", **_rad_alt_kwargs)
 
                 serie_hist_cfg_alt = _renderizar_controles_serie_historica("alt")
+                metodologia_alt = _renderizar_seletor_metodologia_ia("alt")
                 if st.session_state.get("changelog_usuario"):
                     with st.expander(f"📝 Alterações manuais rastreadas ({len(st.session_state['changelog_usuario'])})"):
                         for ch in st.session_state["changelog_usuario"]:
@@ -6832,6 +6909,7 @@ def renderizar_app_principal() -> None:
                     filtro_entidade=filtro_recorte_tupla,
                     serie_historica_cfg=serie_hist_cfg_alt,
                     modo_aplicacao=st.session_state.get("modo_aplicacao_ia", "adicionar"),
+                    fonte_metodologia=metodologia_alt,
                 )
                 qtd_est_env = len([r for r in dados_est_alt if str(r.get(filtro_recorte_tupla[0], "")).strip().lower() == filtro_recorte_tupla[1].strip().lower()]) if filtro_recorte_tupla else max(5, len(dados_est_alt))
                 if serie_hist_cfg_alt:
@@ -6868,6 +6946,7 @@ def renderizar_app_principal() -> None:
             st.session_state["ultimo_tema_ia"] = tema_novo
 
             serie_hist_cfg = _renderizar_controles_serie_historica("novo")
+            metodologia_novo = _renderizar_seletor_metodologia_ia("novo")
 
             if _cg_image_paste_comp is not None:
                 res_img_novo = _cg_image_paste_comp(
@@ -6888,6 +6967,7 @@ def renderizar_app_principal() -> None:
                     int(qtd_reg),
                     tem_imagens=bool(imgs_novo),
                     serie_historica_cfg=serie_hist_cfg,
+                    fonte_metodologia=metodologia_novo,
                 )
                 renderizar_ponte_tampermonkey(
                     prompt_texto=prompt_novo,
