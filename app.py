@@ -1158,7 +1158,10 @@ def criar_cliente_supabase_sessao(
     client = create_client(url, key, options=opts)
     if access_token and refresh_token:
         try:
-            client.auth.set_session(access_token, refresh_token)
+            resp_set = client.auth.set_session(access_token, refresh_token)
+            sess_set = getattr(resp_set, "session", None)
+            if sess_set and getattr(sess_set, "access_token", None):
+                access_token = sess_set.access_token
         except Exception:
             pass
     if access_token:
@@ -1187,7 +1190,9 @@ def registrar_sessao_ativa(
     recarregar_projetos: bool = False,
 ) -> str:
     sid = str(auth_sid or uuid.uuid4().hex)
-    exp_at = float(getattr(sess, "expires_at", 0) or (time.time() + 3500))
+    exp_sess = float(getattr(sess, "expires_at", 0) or 0)
+    exp_jwt = _jwt_exp_ts(getattr(sess, "access_token", None))
+    exp_at = exp_jwt or exp_sess or (time.time() + 3500)
     email_str = str(getattr(usr, "email", None) or "Usuário")
     usr_id = str(usr.id)
 
@@ -1217,6 +1222,11 @@ def registrar_sessao_ativa(
         "auth_sid": sid,
         "modo_local": False,
     }
+    if client is not None and getattr(sess, "access_token", None):
+        try:
+            client.postgrest.auth(sess.access_token)
+        except Exception:
+            pass
     st.session_state["_sb_session_client"] = client
     st.session_state["_just_logged_out"] = False
     st.session_state["_ls_auth_checked"] = True
@@ -1411,7 +1421,43 @@ def limpar_pkce_expirado(pkce_store: Dict[str, Any]) -> None:
         pkce_store.pop(k, None)
 
 
-def obter_cliente_autenticado() -> Optional[Any]:
+def _jwt_exp_ts(token: Optional[str]) -> float:
+    """Extrai o timestamp `exp` diretamente do payload JWT (sem dependências extras)."""
+    if not token or not isinstance(token, str):
+        return 0.0
+    try:
+        import base64
+
+        partes = token.split(".")
+        if len(partes) < 2:
+            return 0.0
+        payload_b64 = partes[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(payload_b64.encode("ascii")).decode("utf-8"))
+        return float(payload.get("exp") or 0)
+    except Exception:
+        return 0.0
+
+
+def _eh_erro_jwt_expirado(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        termo in msg
+        for termo in (
+            "pgrst303",
+            "pgrst301",
+            "jwt expired",
+            "token is expired",
+            "invalid jwt",
+            "bad_jwt",
+            "expired",
+            "unauthorized",
+        )
+    )
+
+
+def obter_cliente_autenticado(forcar_refresh: bool = False) -> Optional[Any]:
+    st.session_state["_ultimo_refresh_ok"] = False
     url, key, _ = ler_secrets_supabase()
     if not url or not key or not SUPABASE_DISPONIVEL:
         return None
@@ -1419,9 +1465,43 @@ def obter_cliente_autenticado() -> Optional[Any]:
     if not auth_info or auth_info.get("modo_local"):
         return None
 
+    agora = time.time()
+    sid = str(auth_info.get("auth_sid") or "")
     client = st.session_state.get("_sb_session_client")
     access_token = auth_info.get("access_token")
     refresh_token = auth_info.get("refresh_token")
+    exp_at = max(float(auth_info.get("expires_at") or 0), _jwt_exp_ts(access_token))
+
+    # Se outra aba/execução já rotacionou a sessão no sessions_store, aproveita o token mais novo.
+    infra = obter_infra_supabase()
+    reg_mem = (infra.get("sessions_store") or {}).get(sid) if sid else None
+    if reg_mem and reg_mem.get("access_token"):
+        mem_tok = reg_mem.get("access_token")
+        mem_rt = reg_mem.get("refresh_token")
+        mem_exp = max(float(reg_mem.get("expires_at") or 0), _jwt_exp_ts(mem_tok))
+        if mem_exp - agora > 180 and (not forcar_refresh or mem_tok != access_token):
+            if mem_tok != access_token or client is None:
+                client = criar_cliente_supabase_sessao(
+                    url, key, access_token=mem_tok, refresh_token=mem_rt
+                )
+                st.session_state["_sb_session_client"] = client
+            st.session_state["auth_user"] = {
+                **auth_info,
+                "access_token": mem_tok,
+                "refresh_token": mem_rt or refresh_token,
+                "expires_at": mem_exp,
+            }
+            if mem_tok != access_token:
+                st.session_state["_ultimo_refresh_ok"] = True
+            access_token = mem_tok
+            refresh_token = mem_rt or refresh_token
+            exp_at = mem_exp
+            if client is not None:
+                try:
+                    client.postgrest.auth(access_token)
+                except Exception:
+                    pass
+                return client
 
     if client is None:
         client = criar_cliente_supabase_sessao(
@@ -1429,17 +1509,78 @@ def obter_cliente_autenticado() -> Optional[Any]:
         )
         st.session_state["_sb_session_client"] = client
 
-    exp_at = float(auth_info.get("expires_at") or 0)
-    if exp_at and (exp_at - time.time() < 120) and refresh_token and client is not None:
+    # Verifica se o cliente interno do supabase-py já fez auto-refresh do token.
+    sess_interna = None
+    if client is not None:
         try:
-            resp = client.auth.refresh_session(refresh_token)
-            sess = getattr(resp, "session", None)
-            usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
-            if sess and usr:
-                registrar_sessao_ativa(usr, sess, client, auth_sid=auth_info.get("auth_sid"))
-                access_token = sess.access_token
+            sess_interna = client.auth.get_session()
         except Exception:
-            pass
+            sess_interna = None
+    if sess_interna and getattr(sess_interna, "access_token", None):
+        int_tok = sess_interna.access_token
+        int_rt = getattr(sess_interna, "refresh_token", None)
+        int_usr = getattr(sess_interna, "user", None)
+        int_exp = max(float(getattr(sess_interna, "expires_at", 0) or 0), _jwt_exp_ts(int_tok))
+        if int_exp - agora > 180 and int_tok != access_token and int_rt:
+            if int_usr is not None:
+                registrar_sessao_ativa(int_usr, sess_interna, client, auth_sid=sid or None)
+            else:
+                st.session_state["auth_user"] = {
+                    **auth_info,
+                    "access_token": int_tok,
+                    "refresh_token": int_rt,
+                    "expires_at": int_exp,
+                }
+                if sid:
+                    infra.setdefault("sessions_store", {})[sid] = {
+                        "id": auth_info.get("id"),
+                        "email": auth_info.get("email"),
+                        "access_token": int_tok,
+                        "refresh_token": int_rt,
+                        "expires_at": int_exp,
+                        "updated_at": agora,
+                    }
+            access_token = int_tok
+            refresh_token = int_rt
+            exp_at = int_exp
+            st.session_state["_ultimo_refresh_ok"] = True
+            try:
+                client.postgrest.auth(access_token)
+            except Exception:
+                pass
+            return client
+
+    precisa_refresh = forcar_refresh or (not access_token) or (exp_at <= 0) or ((exp_at - agora) < 180)
+    if precisa_refresh:
+        candidatos_rt: List[str] = []
+        vistos_rt = set()
+        for rt_item in (
+            reg_mem.get("refresh_token") if reg_mem else None,
+            refresh_token,
+            getattr(sess_interna, "refresh_token", None) if sess_interna else None,
+            ler_cookie_auth(),
+        ):
+            rt_str = str(rt_item or "").strip()
+            if rt_str and rt_str not in vistos_rt:
+                vistos_rt.add(rt_str)
+                candidatos_rt.append(rt_str)
+
+        ultimo_erro: Optional[Exception] = None
+        for rt_try in candidatos_rt:
+            try:
+                client_refresh = criar_cliente_supabase_sessao(url, key)
+                resp = client_refresh.auth.refresh_session(rt_try)
+                sess = getattr(resp, "session", None)
+                usr = getattr(resp, "user", None) or (getattr(sess, "user", None) if sess else None)
+                if sess and usr and getattr(sess, "access_token", None):
+                    registrar_sessao_ativa(usr, sess, client_refresh, auth_sid=sid or None)
+                    st.session_state["_ultimo_refresh_ok"] = True
+                    st.session_state.pop("_ultimo_erro_refresh_jwt", None)
+                    return client_refresh
+            except Exception as exc:
+                ultimo_erro = exc
+        if ultimo_erro is not None:
+            st.session_state["_ultimo_erro_refresh_jwt"] = str(ultimo_erro)
 
     if access_token and client is not None:
         try:
@@ -1652,9 +1793,9 @@ def carregar_lista_projetos_usuario(forcar: bool = False) -> List[Dict[str, Any]
         st.session_state["projetos_carregados_flag"] = True
         return []
 
-    try:
+    def _listar(cli: Any) -> List[Dict[str, Any]]:
         res = (
-            client.table("estudios_salvos")
+            cli.table("estudios_salvos")
             .select("id, titulo, data_referencia, updated_at, created_at")
             .eq("user_id", auth_user["id"])
             .order("updated_at", desc=True)
@@ -1664,7 +1805,17 @@ def carregar_lista_projetos_usuario(forcar: bool = False) -> List[Dict[str, Any]
         st.session_state["lista_projetos"] = lista
         st.session_state["projetos_carregados_flag"] = True
         return lista
+
+    try:
+        return _listar(client)
     except Exception as exc:
+        if _eh_erro_jwt_expirado(exc):
+            cli_novo = obter_cliente_autenticado(forcar_refresh=True)
+            if cli_novo is not None and st.session_state.get("_ultimo_refresh_ok"):
+                try:
+                    return _listar(cli_novo)
+                except Exception as exc2:
+                    exc = exc2
         st.toast(f"Erro ao listar projetos: {exc}", icon="⚠️")
         return st.session_state.get("lista_projetos", [])
 
@@ -1701,10 +1852,10 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
     }
 
     proj_id = None if criar_novo else st.session_state.get("projeto_atual_id")
-    try:
+    def _executar_save(cli: Any) -> Tuple[bool, str]:
         if proj_id:
             res = (
-                client.table("estudios_salvos")
+                cli.table("estudios_salvos")
                 .update(payload)
                 .eq("id", proj_id)
                 .eq("user_id", auth_user["id"])
@@ -1715,14 +1866,31 @@ def salvar_projeto_supabase(titulo_custom: Optional[str] = None, criar_novo: boo
                 st.session_state["_projeto_alterado_nao_salvo"] = False
                 carregar_lista_projetos_usuario(forcar=True)
                 return True, f"Projeto '{titulo_final}' atualizado na nuvem!"
-        res = client.table("estudios_salvos").insert(payload).execute()
+        res = cli.table("estudios_salvos").insert(payload).execute()
         if res.data:
             definir_projeto_ativo_persistente(res.data[0]["id"])
             st.session_state["_projeto_alterado_nao_salvo"] = False
             carregar_lista_projetos_usuario(forcar=True)
             return True, f"Projeto '{titulo_final}' salvo na sua conta!"
         return False, "Resposta vazia do Supabase ao salvar."
+
+    try:
+        return _executar_save(client)
     except Exception as exc:
+        if _eh_erro_jwt_expirado(exc):
+            cli_novo = obter_cliente_autenticado(forcar_refresh=True)
+            if cli_novo is not None and st.session_state.get("_ultimo_refresh_ok"):
+                try:
+                    return _executar_save(cli_novo)
+                except Exception as exc2:
+                    exc = exc2
+            if _eh_erro_jwt_expirado(exc):
+                return (
+                    False,
+                    "Sua sessão expirou no Supabase (JWT expired) e não pôde ser renovada automaticamente. "
+                    "Seus dados continuam seguros nesta tela — baixe o backup .json em 'Exportar Dados' "
+                    "antes de recarregar a página, depois faça login novamente e importe o arquivo.",
+                )
         return False, f"Erro ao salvar no Supabase: {exc}"
 
 
@@ -1731,15 +1899,28 @@ def carregar_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
     auth_user = st.session_state.get("auth_user") or {}
     if not client or auth_user.get("modo_local"):
         return False, "Conta Supabase não conectada."
-    try:
-        res = (
-            client.table("estudios_salvos")
+    def _buscar_proj(cli: Any) -> Any:
+        return (
+            cli.table("estudios_salvos")
             .select("*")
             .eq("id", proj_id)
             .eq("user_id", auth_user["id"])
             .limit(1)
             .execute()
         )
+
+    try:
+        try:
+            res = _buscar_proj(client)
+        except Exception as exc:
+            if _eh_erro_jwt_expirado(exc):
+                cli_novo = obter_cliente_autenticado(forcar_refresh=True)
+                if cli_novo is not None and st.session_state.get("_ultimo_refresh_ok"):
+                    res = _buscar_proj(cli_novo)
+                else:
+                    raise
+            else:
+                raise
         if not res.data:
             return False, "Projeto não encontrado."
         reg = res.data[0]
@@ -1771,7 +1952,17 @@ def renomear_projeto_supabase(proj_id: str, novo_titulo: str) -> Tuple[bool, str
     if not client or not novo_titulo.strip():
         return False, "Título inválido."
     try:
-        client.table("estudios_salvos").update({"titulo": novo_titulo.strip()}).eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+        try:
+            client.table("estudios_salvos").update({"titulo": novo_titulo.strip()}).eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+        except Exception as exc:
+            if _eh_erro_jwt_expirado(exc):
+                cli_novo = obter_cliente_autenticado(forcar_refresh=True)
+                if cli_novo is not None and st.session_state.get("_ultimo_refresh_ok"):
+                    cli_novo.table("estudios_salvos").update({"titulo": novo_titulo.strip()}).eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+                else:
+                    raise
+            else:
+                raise
         if st.session_state.get("projeto_atual_id") == proj_id and st.session_state.get("estudio_atual"):
             st.session_state["estudio_atual"]["titulo"] = novo_titulo.strip()
         carregar_lista_projetos_usuario(forcar=True)
@@ -1786,7 +1977,17 @@ def excluir_projeto_supabase(proj_id: str) -> Tuple[bool, str]:
     if not client:
         return False, "Conta Supabase não conectada."
     try:
-        client.table("estudios_salvos").delete().eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+        try:
+            client.table("estudios_salvos").delete().eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+        except Exception as exc:
+            if _eh_erro_jwt_expirado(exc):
+                cli_novo = obter_cliente_autenticado(forcar_refresh=True)
+                if cli_novo is not None and st.session_state.get("_ultimo_refresh_ok"):
+                    cli_novo.table("estudios_salvos").delete().eq("id", proj_id).eq("user_id", auth_user["id"]).execute()
+                else:
+                    raise
+            else:
+                raise
         if st.session_state.get("projeto_atual_id") == proj_id:
             definir_projeto_ativo_persistente(None)
         carregar_lista_projetos_usuario(forcar=True)
