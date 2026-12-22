@@ -7854,6 +7854,18 @@ def renderizar_app_principal() -> None:
                         key="chk_bm_so_existentes",
                         on_change=_manter_expander_ia_aberto,
                     )
+                    bm_acao_sem_dado = st.radio(
+                        "Anos sem dado publicado no Banco Mundial (ex.: 2026):",
+                        options=[
+                            "Manter valores atuais (já em US$)",
+                            "Corrigir anos sem dado que ficaram em R$ (converter R$ → US$)",
+                            "Deixar vazio (null) nos anos sem dado oficial",
+                        ],
+                        index=0,
+                        key="rad_bm_sem_dado",
+                        on_change=_manter_expander_ia_aberto,
+                        help="Como o Banco Mundial (WDI) só publica anos fechados, escolha o que fazer com anos futuros/não publicados (ex.: 2026) na coluna de destino.",
+                    )
 
             if st.button(
                 "🏦 Buscar Dados Oficiais no Banco Mundial Agora",
@@ -7896,14 +7908,24 @@ def renderizar_app_principal() -> None:
                             novas_cols_bm: List[Dict[str, Any]] = []
                             mapa_cid_key: Dict[str, str] = {}
                             fontes_bm_add: List[str] = []
+                            cols_destino_atualizadas: List[str] = []
                             for cid in bm_inds_sel:
                                 spec = _BANCO_MUNDIAL_INDICADORES[cid]
                                 if cid == "NY.GDP.MKTP.CD" and bm_col_pib_dest != "(Criar coluna nova)":
                                     k_dest = bm_col_pib_dest
-                                    if isinstance((est_bm.get("sugestoes") or {}).get("_backup_moeda_orig"), dict):
-                                        est_bm["sugestoes"]["_backup_moeda_orig"].pop(k_dest, None)
+                                    cols_destino_atualizadas.append(k_dest)
+                                    # Se a coluna estava convertida (ex.: R$), restaura o backup original em US$ antes de mesclar
+                                    if _obter_backup_moeda_col(est_bm, k_dest) is not None:
+                                        restaurar_moeda_original_coluna(est_bm, k_dest)
                                     for c_ex in est_bm.get("colunas") or []:
                                         if c_ex.get("key") == k_dest:
+                                            m_ant_ex, suf_ant_ex = extrair_moeda_e_sufixo(str(c_ex.get("unidade") or ""))
+                                            _, fat_ant_ex = extrair_escala_numerica(suf_ant_ex)
+                                            if (m_ant_ex and m_ant_ex != "US$") or abs(fat_ant_ex - 1.0) > 1e-6:
+                                                tx_ex_usd = float(obter_taxa_cambio_aprox(m_ant_ex, "US$")) if m_ant_ex != "US$" else 1.0
+                                                aplicar_troca_moeda_coluna(
+                                                    est_bm, k_dest, "US$", "", True, tx_ex_usd, fat_ant_ex
+                                                )
                                             c_ex["type"] = "currency"
                                             c_ex["unidade"] = "US$"
                                             c_ex["fonte"] = spec["fonte"]
@@ -7926,6 +7948,7 @@ def renderizar_app_principal() -> None:
                                 if isinstance(r_ex, dict) and r_ex.get(bm_col_ano_dest) not in (None, "")
                             )
                             dados_lote_bm: List[Dict[str, Any]] = []
+                            chaves_atualizadas_bm: Dict[str, set] = {k_c: set() for k_c in cols_destino_atualizadas}
                             for iso3_a in isos_alvo:
                                 nome_pais_out = existentes_iso_nome.get(iso3_a) or _PAISES_PT_POR_ISO3.get(iso3_a) or paises_bm[iso3_a]
                                 for yr_a in range(int(bm_ini), int(bm_fim) + 1):
@@ -7935,7 +7958,10 @@ def renderizar_app_principal() -> None:
                                     for cid in bm_inds_sel:
                                         v_bm = series_bm[cid].get((iso3_a, yr_a))
                                         if v_bm is not None:
-                                            linha_a[mapa_cid_key[cid]] = v_bm
+                                            k_m = mapa_cid_key[cid]
+                                            linha_a[k_m] = v_bm
+                                            if k_m in chaves_atualizadas_bm:
+                                                chaves_atualizadas_bm[k_m].add((_norm_txt_filtro(nome_pais_out), str(yr_a)))
                                             tem_val_a = True
                                     if tem_val_a:
                                         dados_lote_bm.append(linha_a)
@@ -7944,6 +7970,27 @@ def renderizar_app_principal() -> None:
                                 est_bm,
                                 {"colunas": novas_cols_bm, "dados": dados_lote_bm, "fontes": fontes_bm_add},
                             )
+
+                            acao_sem_dado_sel = locals().get("bm_acao_sem_dado", "Manter valores atuais (já em US$)")
+                            if cols_destino_atualizadas and not acao_sem_dado_sel.startswith("Manter"):
+                                limpar_sem_dado = acao_sem_dado_sel.startswith("Deixar vazio")
+                                taxa_brl_usd = 1.0 if limpar_sem_dado else float(obter_taxa_cambio_aprox("R$", "US$"))
+                                for r_pos in est_merged_bm.get("dados") or []:
+                                    if not isinstance(r_pos, dict):
+                                        continue
+                                    p_norm = _norm_txt_filtro(r_pos.get(bm_col_pais_dest))
+                                    yr_pos = _extrair_ano_linha(r_pos.get(bm_col_ano_dest))
+                                    if yr_pos is None:
+                                        continue
+                                    for k_dest_p in cols_destino_atualizadas:
+                                        if (p_norm, str(yr_pos)) not in chaves_atualizadas_bm.get(k_dest_p, set()):
+                                            if limpar_sem_dado:
+                                                r_pos[k_dest_p] = None
+                                            else:
+                                                v_old_p = r_pos.get(k_dest_p)
+                                                if isinstance(v_old_p, (int, float)) and not isinstance(v_old_p, bool):
+                                                    r_pos[k_dest_p] = float(v_old_p) * taxa_brl_usd
+
                             aplicar_estrutura_estudio(
                                 est_merged_bm,
                                 config_grafico_override=st.session_state.get("config_grafico"),
