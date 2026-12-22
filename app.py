@@ -2445,6 +2445,198 @@ def obter_taxa_cambio_aprox(moeda_orig: str, moeda_dest: str) -> float:
     return round(r_d / r_o, 4) if r_o else 1.0
 
 
+def _extrair_ano_linha(val: Any) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        try:
+            iv = int(round(float(val)))
+            if 1900 <= iv <= 2100 and abs(float(val) - iv) < 1e-6:
+                return iv
+        except Exception:
+            return None
+    m = re.search(r"\b(19\d{2}|20\d{2})\b", str(val).strip())
+    return int(m.group(1)) if m else None
+
+
+def detectar_coluna_ano(
+    colunas: List[Dict[str, Any]],
+    dados: List[Dict[str, Any]],
+) -> Optional[str]:
+    if not colunas or not dados:
+        return None
+    amostra = dados[: min(60, len(dados))]
+    candidatas: List[Tuple[int, str]] = []
+    for c in colunas:
+        k = str(c.get("key") or "")
+        lbl = str(c.get("label") or "")
+        if not k:
+            continue
+        prior = 0
+        if re.search(r"\b(ano|year)\b", f"{k} {lbl}", re.IGNORECASE):
+            prior = 3
+        elif c.get("type") == "date" or re.search(r"\b(data|date|periodo|period)\b", f"{k} {lbl}", re.IGNORECASE):
+            prior = 2
+        if prior == 0:
+            continue
+        validos = sum(1 for r in amostra if _extrair_ano_linha(r.get(k)) is not None)
+        if validos >= max(1, int(len(amostra) * 0.7)):
+            candidatas.append((prior, k))
+    if not candidatas:
+        return None
+    candidatas.sort(key=lambda x: x[0], reverse=True)
+    return candidatas[0][1]
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _buscar_ptax_usd_brl_anual(anos_ord: Tuple[int, ...]) -> Tuple[Dict[int, float], Dict[int, float]]:
+    """Consulta a PTAX oficial (Banco Central / Olinda) e devolve (médias_anuais, fechamentos_anuais)."""
+    if not anos_ord:
+        return {}, {}
+    ano_min = max(1985, int(anos_ord[0]))
+    ano_max = min(datetime.now().year, int(anos_ord[-1]))
+    if ano_min > ano_max:
+        return {}, {}
+
+    por_ano: Dict[int, List[Tuple[str, float]]] = {}
+    jan_ini = ano_min
+    while jan_ini <= ano_max:
+        jan_fim = min(ano_max, jan_ini + 9)
+        dt_i = f"01-01-{jan_ini}"
+        dt_f = f"12-31-{jan_fim}"
+        url = (
+            "https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/"
+            "CotacaoDolarPeriodo(dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)"
+            f"?@dataInicial='{dt_i}'&@dataFinalCotacao='{dt_f}'"
+            "&$top=10000&$format=json&$select=cotacaoVenda,dataHoraCotacao"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "cria-grafico-streamlit/1.0"})
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                if getattr(resp, "status", 200) == 200:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    for item in payload.get("value") or []:
+                        dt_s = str(item.get("dataHoraCotacao") or "")
+                        cot = item.get("cotacaoVenda")
+                        if len(dt_s) >= 10 and cot is not None:
+                            yr = int(dt_s[:4])
+                            por_ano.setdefault(yr, []).append((dt_s[:10], float(cot)))
+        except Exception:
+            pass
+        jan_ini = jan_fim + 1
+
+    medias: Dict[int, float] = {}
+    fechamentos: Dict[int, float] = {}
+    for yr, lista in por_ano.items():
+        if not lista:
+            continue
+        lista_ord = sorted(lista, key=lambda x: x[0])
+        vals = [v for _, v in lista_ord if v > 0]
+        if vals:
+            medias[yr] = round(sum(vals) / len(vals), 4)
+            fechamentos[yr] = round(vals[-1], 4)
+    return medias, fechamentos
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def _buscar_frankfurter_anual(
+    iso_o: str,
+    iso_d: str,
+    anos_ord: Tuple[int, ...],
+) -> Tuple[Dict[int, float], Dict[int, float]]:
+    """Consulta séries diárias (Frankfurter / bancos centrais) e devolve (médias_anuais, fechamentos_anuais)."""
+    if not anos_ord:
+        return {}, {}
+    ano_min = max(1999, int(anos_ord[0]))
+    ano_max = min(datetime.now().year, int(anos_ord[-1]))
+    if ano_min > ano_max:
+        return {}, {}
+
+    por_ano: Dict[int, List[Tuple[str, float]]] = {}
+    url = f"https://api.frankfurter.dev/v1/{ano_min}-01-01..{ano_max}-12-31?base={iso_o}&symbols={iso_d}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "cria-grafico-streamlit/1.0"})
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            if getattr(resp, "status", 200) == 200:
+                payload = json.loads(resp.read().decode("utf-8"))
+                rates = payload.get("rates") or {}
+                for dt_s, obj_r in rates.items():
+                    if len(dt_s) >= 10 and isinstance(obj_r, dict) and iso_d in obj_r:
+                        val = float(obj_r[iso_d])
+                        if val > 0:
+                            por_ano.setdefault(int(dt_s[:4]), []).append((dt_s[:10], val))
+    except Exception:
+        pass
+
+    medias: Dict[int, float] = {}
+    fechamentos: Dict[int, float] = {}
+    for yr, lista in por_ano.items():
+        if not lista:
+            continue
+        lista_ord = sorted(lista, key=lambda x: x[0])
+        vals = [v for _, v in lista_ord if v > 0]
+        if vals:
+            medias[yr] = round(sum(vals) / len(vals), 4)
+            fechamentos[yr] = round(vals[-1], 4)
+    return medias, fechamentos
+
+
+def obter_taxas_cambio_historicas(
+    moeda_orig: str,
+    moeda_dest: str,
+    anos: List[int],
+    modo: str = "media_anual",
+) -> Tuple[Dict[int, float], str]:
+    """Retorna (mapa_ano_taxa, fonte_descricao) para conversão histórica ou atual."""
+    anos_ord = tuple(sorted({int(a) for a in anos if 1900 <= int(a) <= 2100}))
+    iso_o = _MAPA_SYM_PARA_ISO.get(moeda_orig, "USD")
+    iso_d = _MAPA_SYM_PARA_ISO.get(moeda_dest, "BRL")
+    if iso_o == iso_d:
+        return ({a: 1.0 for a in anos_ord}, "mesma moeda")
+    if modo == "atual" or not anos_ord:
+        tx_at = obter_taxa_cambio_aprox(moeda_orig, moeda_dest)
+        return ({a: tx_at for a in anos_ord}, f"cotação atual ({tx_at})")
+
+    medias: Dict[int, float] = {}
+    fechs: Dict[int, float] = {}
+    fonte = ""
+    if {iso_o, iso_d} == {"USD", "BRL"}:
+        m_raw, f_raw = _buscar_ptax_usd_brl_anual(anos_ord)
+        if m_raw or f_raw:
+            inverter = (iso_o == "BRL" and iso_d == "USD")
+            medias = {y: (round(1.0 / v, 6) if inverter else v) for y, v in m_raw.items() if v > 0}
+            fechs = {y: (round(1.0 / v, 6) if inverter else v) for y, v in f_raw.items() if v > 0}
+            fonte = "PTAX oficial (Banco Central do Brasil)"
+    else:
+        medias, fechs = _buscar_frankfurter_anual(iso_o, iso_d, anos_ord)
+        if medias or fechs:
+            fonte = "Frankfurter (bancos centrais)"
+
+    base_mapa = fechs if modo == "fechamento_anual" else medias
+    if not base_mapa:
+        tx_fb = obter_taxa_cambio_aprox(moeda_orig, moeda_dest)
+        return ({a: tx_fb for a in anos_ord}, f"cotação atual fallback ({tx_fb})")
+
+    anos_disp = sorted(base_mapa.keys())
+    mapa_final: Dict[int, float] = {}
+    anos_fb = 0
+    for a in anos_ord:
+        if a in base_mapa:
+            mapa_final[a] = base_mapa[a]
+        else:
+            # Usa o ano disponível mais próximo (prioriza anterior para anos futuros/corrente)
+            ant = [y for y in anos_disp if y <= a]
+            ref = ant[-1] if ant else anos_disp[0]
+            mapa_final[a] = base_mapa[ref]
+            anos_fb += 1
+
+    suf_modo = "fechamento anual" if modo == "fechamento_anual" else "média anual"
+    desc = f"{fonte} · {suf_modo}"
+    if anos_fb > 0:
+        desc += f" ({anos_fb} ano(s) por ano mais próximo)"
+    return mapa_final, desc
+
+
 def aplicar_troca_moeda_coluna(
     est: Dict[str, Any],
     col_key: str,
@@ -2453,6 +2645,9 @@ def aplicar_troca_moeda_coluna(
     converter_valores: bool = False,
     taxa: float = 1.0,
     fator_escala: float = 1.0,
+    modo_cambio: str = "atual",
+    col_ano: Optional[str] = None,
+    taxas_por_ano: Optional[Dict[int, float]] = None,
 ) -> bool:
     alterado = False
     for c in est.get("colunas") or []:
@@ -2486,7 +2681,26 @@ def aplicar_troca_moeda_coluna(
             alterado = True
             break
 
-    fator_total = (float(taxa) if taxa else 1.0) * (float(fator_escala) if fator_escala else 1.0)
+    fator_esc = float(fator_escala) if fator_escala else 1.0
+    usa_hist = bool(
+        alterado
+        and converter_valores
+        and modo_cambio in ("media_anual", "fechamento_anual")
+        and col_ano
+        and isinstance(taxas_por_ano, dict)
+        and len(taxas_por_ano) > 0
+    )
+    if usa_hist:
+        tx_padrao = float(taxa) if taxa else 1.0
+        for r in est.get("dados") or []:
+            v = r.get(col_key)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                ano_r = _extrair_ano_linha(r.get(col_ano))
+                tx_r = float(taxas_por_ano.get(ano_r, tx_padrao)) if ano_r is not None else tx_padrao
+                r[col_key] = float(v) * tx_r * fator_esc
+        return alterado
+
+    fator_total = (float(taxa) if taxa else 1.0) * fator_esc
     if alterado and converter_valores and abs(fator_total - 1.0) > 1e-18:
         for r in est.get("dados") or []:
             v = r.get(col_key)
