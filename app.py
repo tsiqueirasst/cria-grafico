@@ -5053,13 +5053,27 @@ def construir_figura_plotly(
     fonte_rodape_txt = ""
     if fontes_usar:
         f_joined = " · ".join(fontes_usar)
-        if len(f_joined) > 165:
-            f_joined = f_joined[:162].rstrip() + "..."
         fonte_rodape_txt = f"Fonte(s): {f_joined}"
         if data_ref_graf and data_ref_graf.lower() not in f_joined.lower():
             fonte_rodape_txt += f" · Ref.: {data_ref_graf}"
     elif data_ref_graf:
         fonte_rodape_txt = f"Ref.: {data_ref_graf}"
+
+    fonte_rodape_linhas: List[str] = []
+    if fonte_rodape_txt:
+        linha_cur = ""
+        for pal_f in fonte_rodape_txt.split(" "):
+            cand_f = f"{linha_cur} {pal_f}".strip() if linha_cur else pal_f
+            if len(cand_f) > 105 and linha_cur:
+                fonte_rodape_linhas.append(linha_cur)
+                linha_cur = pal_f
+            else:
+                linha_cur = cand_f
+        if linha_cur:
+            fonte_rodape_linhas.append(linha_cur)
+        if len(fonte_rodape_linhas) > 3:
+            fonte_rodape_linhas = fonte_rodape_linhas[:3]
+            fonte_rodape_linhas[-1] = fonte_rodape_linhas[-1][:100].rstrip() + "..."
 
     sub_linha = f"{subtitulo_cfg} · Exibindo {sub_reg}" if subtitulo_cfg else f"Exibindo {sub_reg}"
     titulo_texto = (
@@ -5072,13 +5086,13 @@ def construir_figura_plotly(
     exibir_todos_x_final = bool(cfg.get("mostrar_todos_x", True)) or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
     exibir_todos_y_horiz = bool(cfg.get("mostrar_todos_x", True)) or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
 
-    extra_rodape_px = 22 if fonte_rodape_txt else 0
+    extra_rodape_px = (18 * len(fonte_rodape_linhas) + 20) if fonte_rodape_linhas else 0
     if tipo_principal in ("Pizza", "Rosca"):
         legend_cfg = dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5)
         pad_legenda = 20
         margem_topo = 80
-        margem_baixo = 48 + extra_rodape_px
-        altura_final = altura
+        margem_baixo = 52 + extra_rodape_px
+        altura_final = altura + extra_rodape_px
     else:
         qtd_series_leg = max(1, len(fig.data))
         linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
@@ -5086,12 +5100,17 @@ def construir_figura_plotly(
         if side_x == "top":
             legend_cfg = dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0)
             margem_topo = 155 if (exibir_todos_x_final and not tem_barra_horiz) else 108
-            margem_baixo = 52 + linhas_leg_est * 22 + extra_rodape_px
+            margem_baixo = 58 + linhas_leg_est * 22 + extra_rodape_px
         else:
             legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
             margem_topo = 78 + pad_legenda
-            margem_baixo = (115 if (exibir_todos_x_final and not tem_barra_horiz) else 40) + extra_rodape_px
-        altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
+            if tem_barra_horiz:
+                margem_baixo = 68 + extra_rodape_px
+            elif exibir_todos_x_final:
+                margem_baixo = 130 + extra_rodape_px
+            else:
+                margem_baixo = 52 + extra_rodape_px
+        altura_final = max(altura, altura + (linhas_leg_est - 1) * 20) + extra_rodape_px
 
     cats_lista = [str(v) for v in x_vals.tolist()]
     if eh_cartesiano:
@@ -5231,18 +5250,21 @@ def construir_figura_plotly(
     if largura > 0:
         layout_kwargs["width"] = largura
         layout_kwargs["autosize"] = False
+    if fonte_rodape_txt:
+        layout_kwargs["meta"] = {"cg_fonte_rodape": fonte_rodape_txt, "cg_extra_rodape_px": extra_rodape_px}
 
     fig.update_layout(**layout_kwargs)
-    if fonte_rodape_txt:
+    if fonte_rodape_linhas:
         fig.add_annotation(
-            text=html.escape(fonte_rodape_txt),
+            name="cg_fonte_rodape",
+            text="<br>".join(html.escape(ln_f) for ln_f in fonte_rodape_linhas),
             xref="paper",
-            yref="paper",
+            yref="container",
             x=0.0,
-            y=-0.02,
-            yshift=-max(26, margem_baixo - 20) if not (tipo_principal not in ("Pizza", "Rosca") and side_x == "top") else -max(44, margem_baixo - 16),
+            y=0.0,
+            yshift=8,
             xanchor="left",
-            yanchor="top",
+            yanchor="bottom",
             showarrow=False,
             font=dict(size=10.5, color="#94A3B8"),
             align="left",
@@ -6969,7 +6991,25 @@ def renderizar_estudio_grafico() -> None:
 
             saved_title_layout = fig.layout.title.to_plotly_json() if fig.layout.title else None
             saved_margin_t = fig.layout.margin.t if (fig.layout.margin and fig.layout.margin.t is not None) else 80
-            fig.update_layout(title=None, margin=dict(t=max(46, int(saved_margin_t) - 44)))
+            saved_margin_b = fig.layout.margin.b if (fig.layout.margin and fig.layout.margin.b is not None) else 50
+            saved_height_l = fig.layout.height
+            saved_annotations = list(fig.layout.annotations or [])
+            fig_meta = fig.layout.meta if isinstance(fig.layout.meta, dict) else {}
+            fonte_rodape_ui = str(fig_meta.get("cg_fonte_rodape") or "").strip()
+            extra_rod_ui = int(fig_meta.get("cg_extra_rodape_px") or 0)
+
+            anns_sem_rodape = [a for a in saved_annotations if getattr(a, "name", None) != "cg_fonte_rodape"]
+            ui_layout_upd: Dict[str, Any] = {
+                "title": None,
+                "annotations": anns_sem_rodape,
+                "margin": dict(
+                    t=max(46, int(saved_margin_t) - 44),
+                    b=max(36, int(saved_margin_b) - extra_rod_ui),
+                ),
+            }
+            if saved_height_l is not None and extra_rod_ui > 0:
+                ui_layout_upd["height"] = max(280, int(saved_height_l) - extra_rod_ui)
+            fig.update_layout(**ui_layout_upd)
 
             larg_px = int(cfg.get("largura") or 0)
             if bool(cfg.get("auto_dimensoes")) and getattr(fig.layout, "width", None):
@@ -6987,8 +7027,24 @@ def renderizar_estudio_grafico() -> None:
                     },
                 )
 
+            if fonte_rodape_ui:
+                st.markdown(
+                    f'<div style="font-size:0.78rem;color:#94A3B8;line-height:1.45;margin:4px 2px 12px 2px;white-space:normal;word-break:break-word;overflow-wrap:anywhere;">'
+                    f'{esc_html(fonte_rodape_ui)}'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+            restore_kw: Dict[str, Any] = {
+                "annotations": saved_annotations,
+                "margin": dict(t=saved_margin_t, b=saved_margin_b),
+            }
             if saved_title_layout is not None:
-                fig.update_layout(title=saved_title_layout, margin=dict(t=saved_margin_t))
+                restore_kw["title"] = saved_title_layout
+            if saved_height_l is not None:
+                restore_kw["height"] = saved_height_l
+            fig.update_layout(**restore_kw)
+
             html_graf = fig.to_html(full_html=True, include_plotlyjs="cdn").encode("utf-8")
             st.download_button(
                 "🌐 Baixar Gráfico Interativo (.html)",
