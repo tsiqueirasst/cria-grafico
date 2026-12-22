@@ -3087,6 +3087,229 @@ def montar_prompt_alteracao(
     )
 
 
+_MODELOS_AI_STUDIO_FALLBACK: List[Dict[str, Any]] = [
+    {"id": "gemini-helium", "nome": "Gemini Helium", "free": True, "score": 4125},
+    {"id": "gemini-4-hydrogen", "nome": "Gemini 4 Hydrogen", "free": True, "score": 4100},
+    {"id": "gemini-3.8-flash", "nome": "Gemini 3.8 Flash", "free": True, "score": 3880},
+    {"id": "gemini-3.6-flash", "nome": "Gemini 3.6 Flash", "free": True, "score": 3680},
+    {"id": "gemini-3.5-flash-lite", "nome": "Gemini 3.5 Flash-Lite", "free": True, "score": 3520},
+    {"id": "gemini-3.1-flash-lite", "nome": "Gemini 3.1 Flash-Lite", "free": True, "score": 3120},
+    {"id": "gemini-4-carbon", "nome": "Gemini 4 Carbon", "free": False, "score": 4900},
+    {"id": "gemini-4-neon", "nome": "Gemini 4 Neon", "free": False, "score": 4700},
+]
+
+_EXCLUIR_MODELO_AI_TOKENS = (
+    "image", "banana", "tts", "transcribe", "live", "audio", "video",
+    "omni", "veo", "lyria", "music", "embed", "robotics", "decision",
+    "computer-use", "cyber", "translate", "gemma", "custom", "tuning",
+    "aqa", "bison", "gecko", "deep-research", "antigravity",
+)
+
+
+def _limpar_texto_celula_md(txt: str) -> str:
+    txt = re.sub(r"<[^>]+>", " ", txt or "")
+    txt = html.unescape(txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _pontuar_modelo_ai_studio(model_id: str, nome: str, preco_input: float) -> int:
+    mid = (model_id or "").lower()
+    nm = (nome or "").lower()
+    score = 0
+
+    m_ver = re.search(r"gemini-(\d+)(?:\.(\d+))?", mid)
+    if m_ver:
+        maj = int(m_ver.group(1))
+        min_v = int(m_ver.group(2)) if m_ver.group(2) else 0
+        score += maj * 1000 + min_v * 100
+    elif any(el in mid for el in ("helium", "hydrogen", "neon", "carbon", "argon")):
+        score += 4000
+
+    # Prioriza modelos mais recentes/eficientes da família elemental
+    if "carbon" in mid:
+        score += 320
+    elif "neon" in mid:
+        score += 240
+    elif "helium" in mid:
+        score += 125
+    elif "hydrogen" in mid:
+        score += 100
+
+    if "pro" in mid and "flash" not in mid:
+        score += 180
+    elif "flash-lite" in mid or "flash lite" in nm:
+        score -= 40
+    elif "flash" in mid:
+        score += 60
+
+    # Preço padrão pago ajuda a ordenar automaticamente futuros lançamentos
+    if preco_input > 0:
+        score += min(500, int(round(preco_input * 40)))
+
+    if "preview" in mid or "exp" in mid:
+        score -= 25
+    return score
+
+
+def _parsear_modelos_pricing_md(md_text: str) -> List[Dict[str, Any]]:
+    if not md_text:
+        return []
+    secoes = re.split(r"(?m)^##\s+", md_text)
+    encontrados: Dict[str, Dict[str, Any]] = {}
+
+    for sec in secoes[1:]:
+        linhas = sec.splitlines()
+        if not linhas:
+            continue
+        titulo_raw = linhas[0].strip()
+        titulo = re.sub(r"\s*\{#[^}]+\}\s*$", "", titulo_raw)
+        titulo = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", titulo).strip()
+        titulo_low = titulo.lower()
+        if not titulo or not titulo_low.startswith("gemini"):
+            continue
+        if any(tok in titulo_low for tok in (
+            "deprecated", "shut down", "shutdown", "legacy", "tts", "live",
+            "translate", "transcribe", "image", "video", "music", "audio",
+            "decision", "nano banana", "veo", "lyria", "omni", "embedding",
+            "robotics", "cyber", "computer use", "gemma",
+        )):
+            continue
+
+        corpo = "\n".join(linhas[1:140])
+        cabecalho = corpo[:700]
+        if re.search(
+            r"\b(deprecated|shut\s*down|no longer available to select|automatically routed to)\b",
+            cabecalho,
+            re.I,
+        ):
+            continue
+
+        m_id = re.search(r"prompts/new_chat\?model=([a-z0-9][a-z0-9._-]{2,64})", cabecalho)
+        if not m_id:
+            m_id = re.search(r"`(gemini-[a-z0-9][a-z0-9._-]{1,64})`", cabecalho)
+        if not m_id:
+            continue
+
+        model_id = m_id.group(1).strip().lower()
+        if any(tok in model_id for tok in _EXCLUIR_MODELO_AI_TOKENS):
+            continue
+        if re.match(r"^gemini-(1\.|2\.0)", model_id):
+            continue
+        if model_id in encontrados:
+            continue
+
+        corpo_low = corpo.lower()
+        is_free: Optional[bool] = None
+        if re.search(r"not available on the free tier|paid tier only|requires?\s+(?:a\s+)?paid", corpo_low):
+            is_free = False
+
+        preco_input = 0.0
+        # Tabela HTML (formato padrão de pricing.md)
+        for tr_m in re.finditer(r"<tr[^>]*>(.*?)</tr>", corpo, re.S | re.I):
+            cels = [
+                _limpar_texto_celula_md(c)
+                for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr_m.group(1), re.S | re.I)
+            ]
+            if len(cels) >= 2 and "input price" in cels[0].lower():
+                free_cel = cels[1].lower()
+                if is_free is None:
+                    if "free of charge" in free_cel:
+                        is_free = True
+                    elif "not available" in free_cel or free_cel in ("-", "—", "n/a"):
+                        is_free = False
+                if len(cels) >= 3:
+                    precos = [float(p) for p in re.findall(r"\$(\d+(?:\.\d+)?)", cels[2])]
+                    if precos:
+                        preco_input = max(precos)
+                break
+
+        # Fallback: tabela Markdown (| Input price | Free of charge | $... |)
+        if is_free is None or preco_input == 0.0:
+            for ln in linhas[1:140]:
+                if "|" in ln and "input price" in ln.lower():
+                    cels = [_limpar_texto_celula_md(c) for c in ln.strip().strip("|").split("|")]
+                    if len(cels) >= 2:
+                        free_cel = cels[1].lower()
+                        if is_free is None:
+                            if "free of charge" in free_cel:
+                                is_free = True
+                            elif "not available" in free_cel or free_cel in ("-", "—", "n/a"):
+                                is_free = False
+                        if preco_input == 0.0 and len(cels) >= 3:
+                            precos = [float(p) for p in re.findall(r"\$(\d+(?:\.\d+)?)", cels[2])]
+                            if precos:
+                                preco_input = max(precos)
+                        break
+
+        encontrados[model_id] = {
+            "id": model_id,
+            "nome": titulo,
+            "free": bool(is_free),
+            "preco_input": preco_input,
+            "score": _pontuar_modelo_ai_studio(model_id, titulo, preco_input),
+        }
+
+    gratis = sorted(
+        [m for m in encontrados.values() if m["free"]],
+        key=lambda m: (m["score"], m["id"]),
+        reverse=True,
+    )
+    pagos = sorted(
+        [m for m in encontrados.values() if not m["free"]],
+        key=lambda m: (m["score"], m["id"]),
+        reverse=True,
+    )
+    return gratis + pagos
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def obter_catalogo_modelos_ai_studio() -> Dict[str, Any]:
+    """Busca automaticamente os modelos ativos e grátis na documentação oficial do AI Studio."""
+    url_pricing = "https://aistudio.google.com/docs/pricing.md"
+    try:
+        req = urllib.request.Request(
+            url_pricing,
+            headers={"User-Agent": "cria-grafico-streamlit/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=4.5) as resp:
+            if getattr(resp, "status", 200) == 200:
+                md_text = resp.read().decode("utf-8", errors="replace")
+                modelos = _parsear_modelos_pricing_md(md_text)
+                qtd_gratis = sum(1 for m in modelos if m.get("free"))
+                if qtd_gratis >= 2:
+                    return {
+                        "modelos": modelos,
+                        "fonte": "online",
+                        "atualizado_em": datetime.now().strftime("%d/%m %H:%M"),
+                    }
+    except Exception:
+        pass
+    return {
+        "modelos": list(_MODELOS_AI_STUDIO_FALLBACK),
+        "fonte": "fallback",
+        "atualizado_em": "",
+    }
+
+
+def _atualizar_lista_modelos_ai() -> None:
+    _manter_expander_ia_aberto()
+    obter_catalogo_modelos_ai_studio.clear()
+    st.session_state["ai_studio_modelos_pulados"] = []
+
+
+def _pular_modelo_ai_atual(modelo_atual: str, ids_gratis: List[str]) -> None:
+    _manter_expander_ia_aberto()
+    pulados = list(st.session_state.get("ai_studio_modelos_pulados") or [])
+    if modelo_atual and modelo_atual not in pulados:
+        pulados.append(modelo_atual)
+    if ids_gratis and all(mid in pulados for mid in ids_gratis):
+        pulados = []
+    st.session_state["ai_studio_modelos_pulados"] = pulados
+    st.session_state["ai_studio_modelo"] = "auto_free"
+    for _k in ("sel_modelo_ai_novo", "sel_modelo_ai_continuar"):
+        st.session_state.pop(_k, None)
+
+
 def renderizar_ponte_tampermonkey(
     prompt_texto: str,
     modo_envio: str,
@@ -3107,8 +3330,108 @@ def renderizar_ponte_tampermonkey(
         if isinstance(im, dict) and str(im.get("dataUrl") or "").startswith("data:image/")
     ]
     imgs_sig = "|".join(f"{im['name']}:{len(im['dataUrl'])}" for im in imgs_validas)
+    catalogo_ai = obter_catalogo_modelos_ai_studio()
+    modelos_cat = catalogo_ai.get("modelos") or _MODELOS_AI_STUDIO_FALLBACK
+    modelos_gratis = [m for m in modelos_cat if m.get("free")]
+    modelos_pagos = [m for m in modelos_cat if not m.get("free")]
+    ids_gratis = [m["id"] for m in modelos_gratis]
+    mapa_nomes_curtos = {m["id"]: m["nome"] for m in modelos_cat}
+
+    pulados = [
+        mid for mid in (st.session_state.get("ai_studio_modelos_pulados") or [])
+        if mid in ids_gratis
+    ]
+    fila_gratis_disp = [mid for mid in ids_gratis if mid not in pulados]
+    if not fila_gratis_disp and ids_gratis:
+        pulados = []
+        fila_gratis_disp = list(ids_gratis)
+        st.session_state["ai_studio_modelos_pulados"] = []
+
+    topo_gratis = fila_gratis_disp[0] if fila_gratis_disp else ""
+    topo_nome = mapa_nomes_curtos.get(topo_gratis, topo_gratis)
+
+    modelos_ai: List[Tuple[str, str]] = [
+        (
+            "auto_free",
+            f"⚡ Auto — Melhor IA grátis ({topo_nome})" if topo_nome else "⚡ Auto — Melhor IA grátis",
+        )
+    ]
+    for idx_g, m in enumerate(modelos_gratis):
+        sufixo = " · #1 grátis" if idx_g == 0 else " · Grátis"
+        modelos_ai.append((m["id"], f"{m['nome']}{sufixo}"))
+    for m in modelos_pagos:
+        modelos_ai.append((m["id"], f"{m['nome']} · Pago / Plano"))
+    modelos_ai.append(("", "Padrão do AI Studio (sem fixar modelo)"))
+
+    cods_modelo = [m[0] for m in modelos_ai]
+    nomes_modelo = {m[0]: m[1] for m in modelos_ai}
+    mod_atual = st.session_state.get("ai_studio_modelo", "auto_free")
+    if mod_atual not in cods_modelo:
+        mod_atual = "auto_free"
+    idx_mod = cods_modelo.index(mod_atual)
+
+    c_mod_sel, c_mod_skip, c_mod_ref = st.columns([5.0, 0.9, 0.6], vertical_alignment="bottom")
+    modelo_sel = c_mod_sel.selectbox(
+        "Modelo no Google AI Studio",
+        options=cods_modelo,
+        index=idx_mod,
+        format_func=lambda c: nomes_modelo.get(c, c),
+        key=f"sel_modelo_ai_{modo_envio}",
+        on_change=_manter_expander_ia_aberto,
+        help=(
+            "A lista é sincronizada automaticamente com a documentação oficial do Google AI Studio "
+            "(cache de 6h). No modo Auto, prioriza a melhor IA grátis e desce na fila conforme os "
+            "tokens acabam (clique em ⏭️ para pular um modelo esgotado)."
+        ),
+    )
+    st.session_state["ai_studio_modelo"] = modelo_sel
+
+    if modelo_sel == "auto_free":
+        modelo_efetivo = topo_gratis
+        fila_envio = list(fila_gratis_disp)
+        modelo_modo = "auto_free"
+    elif modelo_sel in ids_gratis:
+        modelo_efetivo = modelo_sel
+        fila_envio = [modelo_sel] + [mid for mid in fila_gratis_disp if mid != modelo_sel]
+        modelo_modo = "fixo_com_fallback"
+    else:
+        modelo_efetivo = modelo_sel
+        fila_envio = [modelo_sel] if modelo_sel else list(fila_gratis_disp)
+        modelo_modo = "fixo"
+
+    c_mod_skip.button(
+        "⏭️ Próximo",
+        key=f"btn_skip_modelo_ai_{modo_envio}",
+        use_container_width=True,
+        disabled=len(ids_gratis) < 2,
+        on_click=_pular_modelo_ai_atual,
+        args=(modelo_efetivo, ids_gratis),
+        help="Acabaram os tokens deste modelo? Clique para descer automaticamente para o próximo grátis da fila.",
+    )
+    c_mod_ref.button(
+        "🔄",
+        key=f"btn_ref_modelos_ai_{modo_envio}",
+        use_container_width=True,
+        on_click=_atualizar_lista_modelos_ai,
+        help="Buscar agora os modelos mais recentes publicados no Google AI Studio e resetar a fila.",
+    )
+
+    if fila_gratis_disp:
+        fila_txt = " → ".join(mapa_nomes_curtos.get(mid, mid) for mid in fila_gratis_disp)
+        origem_txt = (
+            f"sync online {catalogo_ai.get('atualizado_em', '')}"
+            if catalogo_ai.get("fonte") == "online"
+            else "lista reserva local"
+        )
+        pul_txt = (
+            f" · pulados: {', '.join(mapa_nomes_curtos.get(mid, mid) for mid in pulados)}"
+            if pulados
+            else ""
+        )
+        st.caption(f"🎯 Fila grátis ({origem_txt}){pul_txt}: {fila_txt}")
+
     sig_hash = hashlib.md5(
-        f"{seq}|{modo_envio}|{prompt_texto[:250]}|{len(prompt_texto)}|{imgs_sig}".encode("utf-8")
+        f"{seq}|{modo_envio}|{modelo_efetivo}|{prompt_texto[:250]}|{len(prompt_texto)}|{imgs_sig}".encode("utf-8")
     ).hexdigest()[:12]
 
     payload_bridge = {
@@ -3124,32 +3447,15 @@ def renderizar_ponte_tampermonkey(
         "pedido_usuario": pedido_usuario.strip(),
         "prompt": prompt_texto,
         "imagens": imgs_validas,
+        "modelo_modo": modelo_modo,
+        "modelo_selecionado": modelo_efetivo,
+        "modelos_fila": fila_envio,
     }
     json_seguro = json.dumps(payload_bridge, ensure_ascii=False).replace("</", "<\\/")
-    modelos_ai = [
-        ("gemini-4-hydrogen", "Gemini 4 Hydrogen (Padrão)"),
-        ("gemini-3.8-flash", "Gemini 3.8 Flash (Estável p/ séries longas e busca web)"),
-        ("gemini-4-neon", "Gemini 4 Neon"),
-        ("gemini-4-carbon", "Gemini 4 Carbon"),
-        ("", "Padrão do AI Studio (sem fixar modelo)"),
-    ]
-    cods_modelo = [m[0] for m in modelos_ai]
-    nomes_modelo = {m[0]: m[1] for m in modelos_ai}
-    mod_atual = st.session_state.get("ai_studio_modelo", "gemini-4-hydrogen")
-    idx_mod = cods_modelo.index(mod_atual) if mod_atual in cods_modelo else 0
-    modelo_sel = st.selectbox(
-        "Modelo no Google AI Studio",
-        options=cods_modelo,
-        index=idx_mod,
-        format_func=lambda c: nomes_modelo.get(c, c),
-        key=f"sel_modelo_ai_{modo_envio}",
-        on_change=_manter_expander_ia_aberto,
-        help="Se o Gemini 4 Hydrogen demorar ou der erro de limite de tokens durante buscas na web, troque para o Gemini 3.8 Flash.",
-    )
-    st.session_state["ai_studio_modelo"] = modelo_sel
+
     url_ai = (
-        f"https://aistudio.google.com/prompts/new_chat?model={modelo_sel}#tm_estudio_auto=1"
-        if modelo_sel
+        f"https://aistudio.google.com/prompts/new_chat?model={modelo_efetivo}#tm_estudio_auto=1"
+        if modelo_efetivo
         else "https://aistudio.google.com/prompts/new_chat#tm_estudio_auto=1"
     )
 
