@@ -5305,6 +5305,59 @@ def renderizar_secao_tabela_e_kpis() -> None:
             btn_ap_col = m_cols[3]
             btn_ap_todas = None
 
+        col_ano_det = detectar_coluna_ano(colunas, est.get("dados") or []) if tem_moedas else None
+        modo_cambio_sel = "atual"
+        if tem_moedas and conv_m and moeda_dest != "(Manter moeda)" and col_ano_det:
+            op_cambio_hist = [
+                ("media_anual", "📊 Média anual de cada ano (Recomendado p/ PIB e fluxos)"),
+                ("fechamento_anual", "🏁 Fechamento de cada ano — 31/12 (Recomendado p/ dívida/estoques)"),
+                ("atual", "⚡ Cotação única atual (mesmo câmbio em todos os anos)"),
+            ]
+            cods_ch = [o[0] for o in op_cambio_hist]
+            lbls_ch = {o[0]: o[1] for o in op_cambio_hist}
+            ch_atual = st.session_state.get("moeda_modo_cambio", "media_anual")
+            idx_ch = cods_ch.index(ch_atual) if ch_atual in cods_ch else 0
+            ch_c1, ch_c2 = st.columns([2.6, 2.4], vertical_alignment="center")
+            modo_cambio_sel = ch_c1.selectbox(
+                "📅 Critério de câmbio por ano",
+                options=cods_ch,
+                index=idx_ch,
+                format_func=lambda c: lbls_ch.get(c, c),
+                key=f"moeda_modo_cambio_{bseq}",
+                help=(
+                    "Usa a coluna de ano detectada na tabela para converter cada registro com a taxa "
+                    "daquele próprio ano. US$ ↔ R$ usa a PTAX oficial do Banco Central do Brasil; "
+                    "demais moedas usam a API Frankfurter (bancos centrais)."
+                ),
+            )
+            st.session_state["moeda_modo_cambio"] = modo_cambio_sel
+            lbl_col_ano = col_map.get(col_ano_det, {}).get("label", col_ano_det)
+            ch_c2.caption(
+                f"Coluna temporal detectada: **{lbl_col_ano}** · "
+                + ("PTAX oficial (BCB) p/ US$ ↔ R$ · Frankfurter p/ demais moedas" if modo_cambio_sel != "atual" else "A mesma cotação de hoje será aplicada a todos os anos.")
+            )
+
+        info_cambio_ant = st.session_state.get("_ultimo_cambio_info")
+        if isinstance(info_cambio_ant, dict) and info_cambio_ant.get("msg"):
+            st.caption(info_cambio_ant["msg"])
+
+        def _resolver_anos_tabela(dados_lista: List[Dict[str, Any]], col_a: Optional[str]) -> List[int]:
+            if not col_a:
+                return []
+            return sorted({a for r in dados_lista if (a := _extrair_ano_linha(r.get(col_a))) is not None})
+
+        def _resumir_taxas_amostra(mapa_tx: Dict[int, float]) -> str:
+            if not mapa_tx:
+                return ""
+            ys = sorted(mapa_tx.keys())
+            if len(ys) == 1:
+                picks = ys
+            elif len(ys) == 2:
+                picks = [ys[0], ys[-1]]
+            else:
+                picks = [ys[0], ys[len(ys) // 2], ys[-1]]
+            return " · ".join(f"{y}: {mapa_tx[y]:.2f}".replace(".", ",") for y in picks)
+
         if btn_ap_col.button("Aplicar", type="primary", use_container_width=True, key=f"moeda_btn_ap_compact_{bseq}"):
             mudar_moeda = eh_col_moeda and moeda_dest != "(Manter moeda)"
             mudar_escala = escala_dest != "__KEEP__"
@@ -5318,13 +5371,45 @@ def renderizar_secao_tabela_e_kpis() -> None:
 
                 moeda_alvo = (moeda_dest if mudar_moeda else moeda_at) if eh_col_moeda else None
                 suf_alvo = escala_dest if mudar_escala else None
-                taxa_m = float(obter_taxa_cambio_aprox(moeda_at, moeda_alvo)) if (conv_m and eh_col_moeda and moeda_alvo and moeda_at != moeda_alvo) else 1.0
                 fator_esc_m = (fator_at / fator_escalas[escala_dest]) if (conv_m and mudar_escala and fator_escalas.get(escala_dest, 0) > 0) else 1.0
 
-                aplicar_troca_moeda_coluna(est, col_m_sel, moeda_alvo, suf_alvo, conv_m, taxa_m, fator_esc_m)
+                taxas_ano_m: Optional[Dict[int, float]] = None
+                fonte_ch_desc = ""
+                if conv_m and eh_col_moeda and moeda_alvo and moeda_at != moeda_alvo:
+                    if modo_cambio_sel in ("media_anual", "fechamento_anual") and col_ano_det:
+                        anos_tbl = _resolver_anos_tabela(est.get("dados") or [], col_ano_det)
+                        with st.spinner("Consultando câmbio histórico oficial..."):
+                            taxas_ano_m, fonte_ch_desc = obter_taxas_cambio_historicas(moeda_at, moeda_alvo, anos_tbl, modo_cambio_sel)
+                        taxa_m = float(obter_taxa_cambio_aprox(moeda_at, moeda_alvo))
+                    else:
+                        taxa_m = float(obter_taxa_cambio_aprox(moeda_at, moeda_alvo))
+                        fonte_ch_desc = f"cotação atual ({taxa_m})"
+                else:
+                    taxa_m = 1.0
+
+                aplicar_troca_moeda_coluna(
+                    est,
+                    col_m_sel,
+                    moeda_alvo,
+                    suf_alvo,
+                    conv_m,
+                    taxa_m,
+                    fator_esc_m,
+                    modo_cambio=modo_cambio_sel if taxas_ano_m else "atual",
+                    col_ano=col_ano_det if taxas_ano_m else None,
+                    taxas_por_ano=taxas_ano_m,
+                )
                 st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
                 nova_un_txt = next((c.get("unidade", "") for c in st.session_state["estudio_atual"]["colunas"] if c["key"] == col_m_sel), "")
-                registrar_changelog(f"Alterou unidade de '{col_map[col_m_sel]['label']}' para '{nova_un_txt or 'sem escala'}'")
+                det_fonte = f" via {fonte_ch_desc}" if fonte_ch_desc else ""
+                registrar_changelog(f"Alterou unidade de '{col_map[col_m_sel]['label']}' para '{nova_un_txt or 'sem escala'}'{det_fonte}")
+                if taxas_ano_m and fonte_ch_desc:
+                    am_txt = _resumir_taxas_amostra(taxas_ano_m)
+                    st.session_state["_ultimo_cambio_info"] = {
+                        "msg": f"✅ Última conversão ({col_map[col_m_sel]['label']} · {moeda_at} → {moeda_alvo}): {fonte_ch_desc}" + (f" · ex.: {am_txt}" if am_txt else "")
+                    }
+                else:
+                    st.session_state.pop("_ultimo_cambio_info", None)
                 st.session_state["_ed_draft"] = None
                 st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                 st.session_state["bridge_seq"] += 1
@@ -5347,12 +5432,42 @@ def renderizar_secao_tabela_e_kpis() -> None:
                     if modo_ed_ativo and draft_at:
                         est["colunas"] = [dict(c) for c in draft_at["colunas"]]
                         est["dados"] = _limpar_rid_linhas(draft_at["dados_master"])
-                    for cm in cols_moeda:
-                        m_orig_i, _ = extrair_moeda_e_sufixo(cm.get("unidade", ""))
-                        tx_i = float(obter_taxa_cambio_aprox(m_orig_i, moeda_dest)) if (conv_m and m_orig_i != moeda_dest) else 1.0
-                        aplicar_troca_moeda_coluna(est, cm["key"], moeda_dest, None, conv_m, tx_i, 1.0)
+
+                    anos_tbl_all = _resolver_anos_tabela(est.get("dados") or [], col_ano_det) if (conv_m and modo_cambio_sel in ("media_anual", "fechamento_anual") and col_ano_det) else []
+                    cache_hist_all: Dict[str, Tuple[Dict[int, float], str]] = {}
+                    ultima_desc_all = ""
+                    ultimo_mapa_all: Dict[int, float] = {}
+                    with st.spinner("Convertendo colunas monetárias..."):
+                        for cm in cols_moeda:
+                            m_orig_i, _ = extrair_moeda_e_sufixo(cm.get("unidade", ""))
+                            if conv_m and m_orig_i != moeda_dest:
+                                if anos_tbl_all:
+                                    if m_orig_i not in cache_hist_all:
+                                        cache_hist_all[m_orig_i] = obter_taxas_cambio_historicas(m_orig_i, moeda_dest, anos_tbl_all, modo_cambio_sel)
+                                    tx_mapa_i, desc_i = cache_hist_all[m_orig_i]
+                                    tx_i = float(obter_taxa_cambio_aprox(m_orig_i, moeda_dest))
+                                    ultima_desc_all = desc_i
+                                    ultimo_mapa_all = tx_mapa_i
+                                    aplicar_troca_moeda_coluna(
+                                        est, cm["key"], moeda_dest, None, True, tx_i, 1.0,
+                                        modo_cambio=modo_cambio_sel, col_ano=col_ano_det, taxas_por_ano=tx_mapa_i,
+                                    )
+                                else:
+                                    tx_i = float(obter_taxa_cambio_aprox(m_orig_i, moeda_dest))
+                                    aplicar_troca_moeda_coluna(est, cm["key"], moeda_dest, None, True, tx_i, 1.0)
+                            else:
+                                aplicar_troca_moeda_coluna(est, cm["key"], moeda_dest, None, False, 1.0, 1.0)
+
                     st.session_state["estudio_atual"] = normalizar_payload_estudio(est)
-                    registrar_changelog(f"Aplicou moeda {moeda_dest} em todas as colunas de moeda (mantendo escala de cada coluna)")
+                    det_all = f" via {ultima_desc_all}" if ultima_desc_all else ""
+                    registrar_changelog(f"Aplicou moeda {moeda_dest} em todas as colunas de moeda (mantendo escala de cada coluna){det_all}")
+                    if ultimo_mapa_all and ultima_desc_all:
+                        am_all = _resumir_taxas_amostra(ultimo_mapa_all)
+                        st.session_state["_ultimo_cambio_info"] = {
+                            "msg": f"✅ Última conversão em todas (→ {moeda_dest}): {ultima_desc_all}" + (f" · ex.: {am_all}" if am_all else "")
+                        }
+                    else:
+                        st.session_state.pop("_ultimo_cambio_info", None)
                     st.session_state["_ed_draft"] = None
                     st.session_state["_ed_session_seq"] = st.session_state.get("_ed_session_seq", 1) + 1
                     st.session_state["bridge_seq"] += 1
