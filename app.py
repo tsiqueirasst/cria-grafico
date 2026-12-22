@@ -5576,7 +5576,30 @@ def renderizar_estudio_grafico() -> None:
             # ==================================================================
             # 📊 BLOCO 2: EIXO Y (Séries / Métricas & Escala)
             # ==================================================================
-            with st.expander("📊 Eixo Y (Séries / Métricas & Escala)", expanded=False):
+            if "_sync_exp_eixo_y" in st.session_state:
+                _val_sync_y = bool(st.session_state.pop("_sync_exp_eixo_y"))
+                st.session_state["_graf_exp_eixo_y_aberto"] = _val_sync_y
+                if _SUPORTA_KEY_EXPANDER_IA:
+                    st.session_state["exp_graf_eixo_y"] = _val_sync_y
+
+            _exp_y_default = bool(
+                st.session_state.get("_graf_exp_eixo_y_aberto", False)
+                or st.session_state.get("_graf_painel_add_serie", False)
+                or st.session_state.get("_graf_painel_rem_serie", False)
+            )
+            _exp_y_kwargs: Dict[str, Any] = {}
+            if _SUPORTA_KEY_EXPANDER_IA:
+                def _ao_alternar_exp_y() -> None:
+                    st.session_state["_graf_exp_eixo_y_aberto"] = bool(st.session_state.get("exp_graf_eixo_y"))
+
+                _exp_y_kwargs["key"] = "exp_graf_eixo_y"
+                _exp_y_kwargs["on_change"] = _ao_alternar_exp_y
+                if "exp_graf_eixo_y" not in st.session_state:
+                    _exp_y_kwargs["expanded"] = _exp_y_default
+            else:
+                _exp_y_kwargs["expanded"] = _exp_y_default
+
+            with st.expander("📊 Eixo Y (Séries / Métricas & Escala)", **_exp_y_kwargs):
                 series_at = cfg.get("series") or []
                 if eh_painel_lateral:
                     b_add, b_rem = st.columns(2)
@@ -5589,11 +5612,13 @@ def renderizar_estudio_grafico() -> None:
                 if b_add.button("➕ Adicionar Série(s)", use_container_width=True, key=f"btn_add_serie_{gseq}"):
                     st.session_state["_graf_painel_add_serie"] = not st.session_state.get("_graf_painel_add_serie", False)
                     st.session_state["_graf_painel_rem_serie"] = False
-                    st.rerun()
+                    st.session_state["_sync_exp_eixo_y"] = True
+                    st.rerun(scope="fragment")
                 if b_rem.button("🗑️ Remover Série(s)", use_container_width=True, disabled=len(series_at) <= 1, key=f"btn_rem_serie_{gseq}"):
                     st.session_state["_graf_painel_rem_serie"] = not st.session_state.get("_graf_painel_rem_serie", False)
                     st.session_state["_graf_painel_add_serie"] = False
-                    st.rerun()
+                    st.session_state["_sync_exp_eixo_y"] = True
+                    st.rerun(scope="fragment")
 
                 op_esc = ["Bruto", "Eixo Duplo", "Normalizado (0-100%)", "Z-Score", "Base 100", "% do Total", "Escala Logarítmica"]
                 idx_esc = op_esc.index(cfg.get("escala")) if cfg.get("escala") in op_esc else 0
@@ -5640,13 +5665,15 @@ def renderizar_estudio_grafico() -> None:
                         cfg["series"] = series_at
                         st.session_state["config_grafico"] = cfg
                         st.session_state["_graf_painel_add_serie"] = False
+                        st.session_state["_sync_exp_eixo_y"] = True
                         _limpar_widgets_estado_estudio(apenas_grafico=True)
                         st.session_state["_graf_wseq"] = wseq + 1
                         registrar_changelog(f"Adicionou {int(qtd_add_s)} série(s) ({', '.join(adicionadas)}) ao gráfico")
-                        st.rerun()
+                        st.rerun(scope="fragment")
                     if a_c3.button("✖️ Cancelar", use_container_width=True, key=f"btn_canc_add_series_{gseq}"):
                         st.session_state["_graf_painel_add_serie"] = False
-                        st.rerun()
+                        st.session_state["_sync_exp_eixo_y"] = True
+                        st.rerun(scope="fragment")
 
                 if st.session_state.get("_graf_painel_rem_serie") and len(series_at) > 1:
                     r_c1, r_c2, r_c3 = st.columns([2.4, 1.1, 1.1], vertical_alignment="bottom")
@@ -5665,13 +5692,15 @@ def renderizar_estudio_grafico() -> None:
                             cfg["series"] = [s for i, s in enumerate(series_at) if i not in set(idxs_rem)]
                             st.session_state["config_grafico"] = cfg
                             st.session_state["_graf_painel_rem_serie"] = False
+                            st.session_state["_sync_exp_eixo_y"] = True
                             _limpar_widgets_estado_estudio(apenas_grafico=True)
                             st.session_state["_graf_wseq"] = wseq + 1
                             registrar_changelog(f"Removeu série(s) {', '.join(removidas_lbl)} do gráfico")
-                            st.rerun()
+                            st.rerun(scope="fragment")
                     if r_c3.button("✖️ Cancelar", use_container_width=True, key=f"btn_canc_rem_series_{gseq}"):
                         st.session_state["_graf_painel_rem_serie"] = False
-                        st.rerun()
+                        st.session_state["_sync_exp_eixo_y"] = True
+                        st.rerun(scope="fragment")
 
                 tipos_disponiveis = [
                     "Barras Verticais",
@@ -5737,9 +5766,10 @@ def renderizar_estudio_grafico() -> None:
                     cfg["ordenacao_eixo_x"] = "Ordem da tabela"
                     cfg["ordenacao_grafico"] = "Ordem da tabela"
                     st.session_state["config_grafico"] = cfg
+                    st.session_state["_sync_exp_eixo_y"] = True
                     _limpar_widgets_estado_estudio(apenas_grafico=True)
                     st.session_state["_graf_wseq"] = wseq + 1
-                    st.rerun()
+                    st.rerun(scope="fragment")
 
                 cfg["series"] = novas_series
 
