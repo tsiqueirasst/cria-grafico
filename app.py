@@ -6726,10 +6726,10 @@ def instalar_destravamento_scroll_expanders() -> None:
           pWin.setInterval(varrerTodosExpanders, 900);
         }
 
-        if (!pWin.__cgSelectCenterGuardV1) {
-          pWin.__cgSelectCenterGuardV1 = true;
+        if (!pWin.__cgSelectCenterGuardV2) {
+          pWin.__cgSelectCenterGuardV2 = true;
 
-          function normTxtSel(txt) {
+          function normTxtSelV2(txt) {
             try {
               return String(txt || "")
                 .normalize("NFD")
@@ -6742,40 +6742,79 @@ def instalar_destravamento_scroll_expanders() -> None:
             }
           }
 
-          function lerValorSelect(sbEl) {
+          function cmpAlfaV2(a, b) {
+            if (a < b) return -1;
+            if (a > b) return 1;
+            return 0;
+          }
+
+          function definirScrollTopInstantaneo(el, topPx) {
+            var alvo = Math.max(0, topPx);
+            try {
+              el.scrollTo({ top: alvo, behavior: "instant" });
+            } catch (_) {
+              el.scrollTop = alvo;
+            }
+          }
+
+          function lerValorSelectV2(sbEl) {
             if (!sbEl) return "";
-            var selRoot = sbEl.querySelector('div[data-baseweb="select"]') || sbEl;
-            var valNode = selRoot.querySelector("div[value]");
+            var inp = sbEl.querySelector('input[role="combobox"], input');
+            if (inp && typeof inp.value === "string" && inp.value.trim()) {
+              return inp.value.trim();
+            }
+            var valNode = sbEl.querySelector("div[value]");
             if (valNode) {
               var vAttr = (valNode.getAttribute("value") || valNode.textContent || "").trim();
               if (vAttr) return vAttr;
             }
-            var inp = selRoot.querySelector("input");
-            if (inp && inp.value && inp.value.trim()) {
-              return inp.value.trim();
+            var selRoot = sbEl.querySelector('div[data-baseweb="select"]');
+            if (selRoot) {
+              return (selRoot.innerText || selRoot.textContent || "").replace(/\s+/g, " ").trim();
             }
-            var txt = (selRoot.innerText || selRoot.textContent || "").replace(/\s+/g, " ").trim();
-            return txt;
+            return "";
           }
 
-          function obterPopoverSelectAtivo() {
-            var pops = pDoc.querySelectorAll('div[data-baseweb="popover"]');
-            for (var i = pops.length - 1; i >= 0; i--) {
-              var p = pops[i];
-              var r = p.getBoundingClientRect();
-              if (r.width > 0 && r.height > 0 && p.querySelector('[role="listbox"]')) {
-                return p;
+          function obterListboxAtivoV2(sbAlvo) {
+            if (sbAlvo) {
+              var cb = sbAlvo.querySelector('[aria-controls], [aria-owns], input[role="combobox"]');
+              var idCtrl = cb ? (cb.getAttribute("aria-controls") || cb.getAttribute("aria-owns") || "") : "";
+              if (idCtrl) {
+                var elCtrl = pDoc.getElementById(idCtrl);
+                if (elCtrl) {
+                  var rCtrl = elCtrl.getBoundingClientRect();
+                  if (rCtrl.width > 0 && rCtrl.height > 0) {
+                    return elCtrl;
+                  }
+                }
+              }
+            }
+            var lbs = pDoc.querySelectorAll('[role="listbox"]');
+            for (var i = lbs.length - 1; i >= 0; i--) {
+              var lb = lbs[i];
+              var r = lb.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                return lb;
               }
             }
             return null;
           }
 
-          function obterScrollElListbox(popover) {
-            var lb = popover.querySelector('[role="listbox"]');
+          function obterScrollElDoListboxV2(lb) {
             if (!lb) return null;
             if (lb.scrollHeight > lb.clientHeight + 2) return lb;
-            var cur = lb;
-            for (var i = 0; i < 4 && cur; i++) {
+            var filhos = lb.querySelectorAll("div, ul");
+            for (var j = 0; j < filhos.length && j < 10; j++) {
+              var f = filhos[j];
+              if (f.scrollHeight > f.clientHeight + 2) {
+                var csf = pWin.getComputedStyle(f);
+                if (csf && (csf.overflowY === "auto" || csf.overflowY === "scroll" || csf.overflow === "auto" || csf.overflow === "scroll")) {
+                  return f;
+                }
+              }
+            }
+            var cur = lb.parentElement;
+            for (var i = 0; i < 5 && cur; i++) {
               if (cur.scrollHeight > cur.clientHeight + 2) {
                 var cs = pWin.getComputedStyle(cur);
                 if (cs && (cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflow === "auto" || cs.overflow === "scroll")) {
@@ -6784,193 +6823,204 @@ def instalar_destravamento_scroll_expanders() -> None:
               }
               cur = cur.parentElement;
             }
-            return lb.scrollHeight > lb.clientHeight + 2 ? lb : null;
-          }
-
-          function centralizarOpcaoNoContainer(scrollEl, optEl) {
-            var rScroll = scrollEl.getBoundingClientRect();
-            var rOpt = optEl.getBoundingClientRect();
-            var delta = (rOpt.top - rScroll.top) - (rScroll.height - rOpt.height) / 2;
-            scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
-          }
-
-          function encontrarOpcaoAlvo(scrollEl, targetNorm) {
-            var opts = scrollEl.querySelectorAll('[role="option"]');
-            for (var i = 0; i < opts.length; i++) {
-              var opt = opts[i];
-              if (opt.getAttribute("aria-selected") === "true") {
-                return opt;
-              }
-              if (targetNorm && normTxtSel(opt.innerText || opt.textContent) === targetNorm) {
-                return opt;
-              }
-            }
             return null;
           }
 
-          var estadoBuscaSel = { token: 0, cancelado: false };
-
-          function cancelarScrollSelect() {
-            estadoBuscaSel.cancelado = true;
+          function centralizarOpcaoV2(scrollEl, optEl) {
+            var rScroll = scrollEl.getBoundingClientRect();
+            var rOpt = optEl.getBoundingClientRect();
+            var delta = (rOpt.top - rScroll.top) - (rScroll.height - rOpt.height) / 2;
+            definirScrollTopInstantaneo(scrollEl, scrollEl.scrollTop + delta);
           }
 
-          function iniciarCentralizacaoSelect(targetRaw) {
-            var targetNorm = normTxtSel(targetRaw);
+          function encontrarOpcaoAlvoV2(lb, targetNorm) {
+            var opts = lb.querySelectorAll('[role="option"]');
+            var fallbackSel = null;
+            for (var i = 0; i < opts.length; i++) {
+              var opt = opts[i];
+              if (targetNorm && normTxtSelV2(opt.innerText || opt.textContent) === targetNorm) {
+                return opt;
+              }
+              if (!fallbackSel && opt.getAttribute("aria-selected") === "true") {
+                fallbackSel = opt;
+              }
+            }
+            return fallbackSel;
+          }
+
+          var estadoBuscaV2 = { token: 0, cancelado: false };
+
+          function iniciarCentralizacaoSelectV2(sbAlvo, targetRaw) {
+            var targetNorm = normTxtSelV2(targetRaw);
             if (!targetNorm || targetNorm === "(todos)" || targetNorm === "(tabela inteira)") {
               return;
             }
-            var meuToken = ++estadoBuscaSel.token;
-            estadoBuscaSel.cancelado = false;
-            var tentativasEspera = 0;
+            var meuToken = ++estadoBuscaV2.token;
+            estadoBuscaV2.cancelado = false;
+            var tentativas = 0;
 
-            function aoInteragirManual(ev) {
+            function aoInteragir(ev) {
               if (!ev) return;
               if (ev.type === "input") {
-                cancelarScrollSelect();
+                var novoVal = ev.target && typeof ev.target.value === "string" ? normTxtSelV2(ev.target.value) : "";
+                if (novoVal !== targetNorm) {
+                  estadoBuscaV2.cancelado = true;
+                }
                 return;
               }
-              var popAt = obterPopoverSelectAtivo();
-              if (popAt && ev.target && popAt.contains(ev.target)) {
-                if (ev.type === "wheel" || ev.type === "touchmove") {
-                  cancelarScrollSelect();
+              if (ev.type === "wheel" || ev.type === "touchmove") {
+                var lbAt = obterListboxAtivoV2(sbAlvo);
+                var sAt = lbAt ? obterScrollElDoListboxV2(lbAt) : null;
+                if ((lbAt && ev.target && lbAt.contains(ev.target)) || (sAt && ev.target && sAt.contains(ev.target))) {
+                  estadoBuscaV2.cancelado = true;
                 }
               }
             }
 
-            pDoc.addEventListener("wheel", aoInteragirManual, { capture: true, passive: true });
-            pDoc.addEventListener("touchmove", aoInteragirManual, { capture: true, passive: true });
-            pDoc.addEventListener("input", aoInteragirManual, { capture: true });
+            pDoc.addEventListener("wheel", aoInteragir, { capture: true, passive: true });
+            pDoc.addEventListener("touchmove", aoInteragir, { capture: true, passive: true });
+            pDoc.addEventListener("input", aoInteragir, { capture: true });
 
-            function limparListeners() {
-              pDoc.removeEventListener("wheel", aoInteragirManual, { capture: true });
-              pDoc.removeEventListener("touchmove", aoInteragirManual, { capture: true });
-              pDoc.removeEventListener("input", aoInteragirManual, { capture: true });
+            function limpar() {
+              pDoc.removeEventListener("wheel", aoInteragir, { capture: true });
+              pDoc.removeEventListener("touchmove", aoInteragir, { capture: true });
+              pDoc.removeEventListener("input", aoInteragir, { capture: true });
             }
 
-            function executarConfirmacaoFinal(scrollEl) {
+            function confirmarPosicao(delayMs, encerrarDepois) {
               pWin.setTimeout(function () {
-                if (estadoBuscaSel.cancelado || estadoBuscaSel.token !== meuToken) {
-                  limparListeners();
+                if (estadoBuscaV2.cancelado || estadoBuscaV2.token !== meuToken) {
+                  if (encerrarDepois) limpar();
                   return;
                 }
-                var pop = obterPopoverSelectAtivo();
-                if (!pop) {
-                  limparListeners();
+                var lb = obterListboxAtivoV2(sbAlvo);
+                if (!lb) {
+                  if (encerrarDepois) limpar();
                   return;
                 }
-                var sEl = obterScrollElListbox(pop) || scrollEl;
-                var opt = encontrarOpcaoAlvo(sEl, targetNorm);
-                if (opt) {
-                  centralizarOpcaoNoContainer(sEl, opt);
+                var sEl = obterScrollElDoListboxV2(lb);
+                if (sEl) {
+                  var opt = encontrarOpcaoAlvoV2(lb, targetNorm);
+                  if (opt) {
+                    centralizarOpcaoV2(sEl, opt);
+                  }
                 }
-                limparListeners();
-              }, 70);
+                if (encerrarDepois) limpar();
+              }, delayMs);
             }
 
-            function buscarPorBinaria(scrollEl, lo, hi, iter) {
-              if (estadoBuscaSel.cancelado || estadoBuscaSel.token !== meuToken) {
-                limparListeners();
+            function buscarBinaria(lb, scrollEl, lo, hi, iter, prevTop) {
+              if (estadoBuscaV2.cancelado || estadoBuscaV2.token !== meuToken) {
+                limpar();
                 return;
               }
-              var optAlvo = encontrarOpcaoAlvo(scrollEl, targetNorm);
+              var optAlvo = encontrarOpcaoAlvoV2(lb, targetNorm);
               if (optAlvo) {
-                centralizarOpcaoNoContainer(scrollEl, optAlvo);
-                executarConfirmacaoFinal(scrollEl);
+                centralizarOpcaoV2(scrollEl, optAlvo);
+                confirmarPosicao(60, false);
+                confirmarPosicao(170, true);
                 return;
               }
-              if (iter >= 14 || lo > hi) {
-                limparListeners();
+              if (iter >= 16 || lo > hi) {
+                limpar();
                 return;
               }
-              var opts = scrollEl.querySelectorAll('[role="option"]');
+              var opts = lb.querySelectorAll('[role="option"]');
               var listaAlfa = [];
               for (var i = 0; i < opts.length; i++) {
-                var txtNorm = normTxtSel(opts[i].innerText || opts[i].textContent);
-                if (txtNorm && txtNorm.charAt(0) !== "(") {
-                  listaAlfa.push(txtNorm);
+                var txtN = normTxtSelV2(opts[i].innerText || opts[i].textContent);
+                if (txtN && txtN.charAt(0) !== "(") {
+                  listaAlfa.push(txtN);
                 }
               }
               if (!listaAlfa.length) {
-                limparListeners();
+                limpar();
                 return;
               }
               var primeiro = listaAlfa[0];
               var ultimo = listaAlfa[listaAlfa.length - 1];
-              var mid = Math.floor((lo + hi) / 2);
-              var cmpUltimo = ultimo.localeCompare(targetNorm, "pt-BR", { sensitivity: "base" });
-              var cmpPrimeiro = primeiro.localeCompare(targetNorm, "pt-BR", { sensitivity: "base" });
+              var curTop = Math.floor(scrollEl.scrollTop);
+              var novoLo = lo;
+              var novoHi = hi;
 
-              if (iter === 0) {
-                scrollEl.scrollTop = mid;
-              } else if (cmpUltimo < 0) {
-                var novoLo = Math.floor(scrollEl.scrollTop) + 1;
-                var proxMid = Math.floor((novoLo + hi) / 2);
-                scrollEl.scrollTop = proxMid;
-                lo = novoLo;
-              } else if (cmpPrimeiro > 0) {
-                var novoHi = Math.max(0, Math.floor(scrollEl.scrollTop) - 1);
-                var proxMid2 = Math.floor((lo + novoHi) / 2);
-                scrollEl.scrollTop = proxMid2;
-                hi = novoHi;
+              if (cmpAlfaV2(ultimo, targetNorm) < 0) {
+                novoLo = Math.max(lo, curTop + 1);
+              } else if (cmpAlfaV2(primeiro, targetNorm) > 0) {
+                novoHi = Math.min(hi, Math.max(0, curTop - 1));
               } else {
-                limparListeners();
+                limpar();
                 return;
               }
+              if (novoLo > novoHi) {
+                limpar();
+                return;
+              }
+              var mid = Math.floor((novoLo + novoHi) / 2);
+              if (mid === prevTop && iter > 0) {
+                limpar();
+                return;
+              }
+              definirScrollTopInstantaneo(scrollEl, mid);
 
               pWin.requestAnimationFrame(function () {
                 pWin.setTimeout(function () {
-                  buscarPorBinaria(scrollEl, lo, hi, iter + 1);
+                  var lbNext = obterListboxAtivoV2(sbAlvo) || lb;
+                  var sNext = obterScrollElDoListboxV2(lbNext) || scrollEl;
+                  buscarBinaria(lbNext, sNext, novoLo, novoHi, iter + 1, mid);
                 }, 16);
               });
             }
 
-            function aguardarPopover() {
-              if (estadoBuscaSel.cancelado || estadoBuscaSel.token !== meuToken) {
-                limparListeners();
+            function aguardarListbox() {
+              if (estadoBuscaV2.cancelado || estadoBuscaV2.token !== meuToken) {
+                limpar();
                 return;
               }
-              var pop = obterPopoverSelectAtivo();
-              if (!pop) {
-                if (++tentativasEspera <= 18) {
-                  pWin.setTimeout(aguardarPopover, 25);
+              var lb = obterListboxAtivoV2(sbAlvo);
+              if (!lb) {
+                if (++tentativas <= 40) {
+                  pWin.setTimeout(aguardarListbox, 25);
                 } else {
-                  limparListeners();
+                  limpar();
                 }
                 return;
               }
-              var scrollEl = obterScrollElListbox(pop);
+              var scrollEl = obterScrollElDoListboxV2(lb);
               if (!scrollEl) {
-                if (++tentativasEspera <= 18) {
-                  pWin.setTimeout(aguardarPopover, 25);
+                if (++tentativas <= 40) {
+                  pWin.setTimeout(aguardarListbox, 25);
                 } else {
-                  limparListeners();
+                  limpar();
                 }
                 return;
               }
-              var optDireta = encontrarOpcaoAlvo(scrollEl, targetNorm);
-              if (optDireta) {
-                centralizarOpcaoNoContainer(scrollEl, optDireta);
-                executarConfirmacaoFinal(scrollEl);
+              var optDir = encontrarOpcaoAlvoV2(lb, targetNorm);
+              if (optDir) {
+                centralizarOpcaoV2(scrollEl, optDir);
+                confirmarPosicao(60, false);
+                confirmarPosicao(170, true);
                 return;
               }
               var maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
               if (maxScroll <= 0) {
-                limparListeners();
+                limpar();
                 return;
               }
-              buscarPorBinaria(scrollEl, 0, maxScroll, 0);
+              buscarBinaria(lb, scrollEl, 0, maxScroll, 0, -1);
             }
 
-            pWin.setTimeout(aguardarPopover, 25);
+            pWin.setTimeout(aguardarListbox, 25);
           }
 
           pDoc.addEventListener("pointerdown", function (ev) {
             var tgt = ev && ev.target;
-            var sb = tgt && tgt.closest ? tgt.closest('div[data-testid="stSelectbox"]') : null;
+            if (!tgt || !tgt.closest) return;
+            if (tgt.closest('[role="listbox"]')) return;
+            var sb = tgt.closest('div[data-testid="stSelectbox"]');
             if (!sb) return;
-            var valAtual = lerValorSelect(sb);
+            var valAtual = lerValorSelectV2(sb);
             if (valAtual) {
-              iniciarCentralizacaoSelect(valAtual);
+              iniciarCentralizacaoSelectV2(sb, valAtual);
             }
           }, true);
 
@@ -6978,11 +7028,12 @@ def instalar_destravamento_scroll_expanders() -> None:
             if (!ev) return;
             if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
             var tgt = ev.target;
-            var sb = tgt && tgt.closest ? tgt.closest('div[data-testid="stSelectbox"]') : null;
+            if (!tgt || !tgt.closest) return;
+            var sb = tgt.closest('div[data-testid="stSelectbox"]');
             if (!sb) return;
-            var valAtual = lerValorSelect(sb);
+            var valAtual = lerValorSelectV2(sb);
             if (valAtual) {
-              iniciarCentralizacaoSelect(valAtual);
+              iniciarCentralizacaoSelectV2(sb, valAtual);
             }
           }, true);
         }
