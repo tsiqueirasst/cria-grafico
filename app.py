@@ -2160,6 +2160,10 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
     if not isinstance(obj, dict):
         raise ValueError("O JSON deve ser um objeto ou uma lista de registros.")
 
+    # Aceita também o formato de backup completo {"estudio": {...}, "config_grafico": {...}}
+    if isinstance(obj.get("estudio"), dict) and "dados" not in obj and "data" not in obj:
+        obj = obj["estudio"]
+
     dados_raw = obj.get("dados")
     if dados_raw is None and isinstance(obj.get("data"), list):
         dados_raw = obj.get("data")
@@ -2275,8 +2279,12 @@ def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Any) -> Tuple[D
         lote_obj = {"dados": lote_obj}
     if not isinstance(lote_obj, dict):
         lote_obj = {}
+    if isinstance(lote_obj.get("estudio"), dict) and "dados" not in lote_obj and "data" not in lote_obj:
+        lote_obj = lote_obj["estudio"]
 
     novos_raw = lote_obj.get("dados")
+    if novos_raw is None and isinstance(lote_obj.get("data"), list):
+        novos_raw = lote_obj.get("data")
     if not isinstance(novos_raw, list):
         novos_raw = []
 
@@ -6400,20 +6408,29 @@ def renderizar_app_principal() -> None:
 
         with aba_import:
             arq_up = st.file_uploader("Subir arquivo .json exportado anteriormente", type=["json"], key="up_json_backup")
-            if arq_up is not None:
-                try:
-                    raw_up = json.loads(arq_up.read().decode("utf-8"))
-                    salvar_snapshot_undo("Antes de importar arquivo JSON")
-                    if isinstance(raw_up, dict) and "estudio" in raw_up:
-                        norm = normalizar_payload_estudio(raw_up["estudio"])
-                        aplicar_estrutura_estudio(norm, config_grafico_override=raw_up.get("config_grafico"), limpar_changelog=True)
-                    else:
-                        norm = normalizar_payload_estudio(raw_up)
-                        aplicar_estrutura_estudio(norm, limpar_changelog=True)
-                    st.toast("Backup JSON carregado com sucesso!", icon="✅")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Erro ao ler arquivo JSON: {exc}")
+            if arq_up is None:
+                st.session_state.pop("_ultimo_json_backup_sig", None)
+            else:
+                arq_bytes = arq_up.getvalue()
+                sig_arq = getattr(arq_up, "file_id", None) or f"{arq_up.name}:{len(arq_bytes)}"
+                if st.session_state.get("_ultimo_json_backup_sig") != sig_arq:
+                    try:
+                        raw_up = json.loads(arq_bytes.decode("utf-8-sig"))
+                        salvar_snapshot_undo("Antes de importar arquivo JSON")
+                        if isinstance(raw_up, dict) and isinstance(raw_up.get("estudio"), dict):
+                            norm = normalizar_payload_estudio(raw_up["estudio"])
+                            aplicar_estrutura_estudio(norm, config_grafico_override=raw_up.get("config_grafico"), limpar_changelog=True, incrementar_seq=True)
+                        else:
+                            norm = normalizar_payload_estudio(raw_up)
+                            aplicar_estrutura_estudio(norm, limpar_changelog=True, incrementar_seq=True)
+                        st.session_state["_ultimo_json_backup_sig"] = sig_arq
+                        st.session_state["_ai_load_flash"] = f"✅ Backup JSON carregado com sucesso ({len(norm['dados'])} registros)!"
+                        st.toast("Backup JSON carregado com sucesso!", icon="✅")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Erro ao ler arquivo JSON: {exc}")
+                else:
+                    st.info("Backup JSON já aplicado nesta sessão. Remova o arquivo acima para importar outro.")
 
         st.markdown("---")
         if st.session_state.pop("_limpar_ta_estudio_json", False):
@@ -6445,11 +6462,17 @@ def renderizar_app_principal() -> None:
             on_change=_manter_expander_ia_aberto,
         )
         if st.button("Carregar no Estúdio de Gráficos", type="primary", use_container_width=True, key="btn_carregar_estudio", on_click=_manter_expander_ia_aberto):
-            obj_parsed, err_msg = reparar_e_parsear_json(json_colado)
+            obj_parsed, err_msg = reparar_e_parsear_json((json_colado or "").lstrip("\ufeff"))
             if err_msg or obj_parsed is None:
                 st.error(err_msg or "JSON inválido.")
             else:
                 try:
+                    # Suporta colar diretamente o arquivo de backup {"estudio": {...}, "config_grafico": {...}}
+                    cfg_backup_override = None
+                    if isinstance(obj_parsed, dict) and isinstance(obj_parsed.get("estudio"), dict) and "dados" not in obj_parsed and "data" not in obj_parsed:
+                        cfg_backup_override = obj_parsed.get("config_grafico")
+                        obj_parsed = obj_parsed["estudio"]
+
                     pag = obj_parsed.get("paginacao") if isinstance(obj_parsed, dict) else None
                     etapa_p = int(pag.get("etapa_atual", 1)) if isinstance(pag, dict) else 1
                     est_existente = st.session_state.get("estudio_atual")
@@ -6473,11 +6496,20 @@ def renderizar_app_principal() -> None:
                             limpar_changelog=False,
                             incrementar_seq=True,
                         )
-                        msg_ok = f"Registros adicionados/mesclados com sucesso ({qtd_add} novos/atualizados; total {len(est_merged['dados'])} registros)!"
-                        st.toast(msg_ok, icon="➕")
+                        if qtd_add == 0:
+                            msg_ok = f"Nenhum registro novo encontrado no JSON (total mantido: {len(est_merged['dados'])} registros)."
+                            st.toast(msg_ok, icon="⚠️")
+                        else:
+                            msg_ok = f"Registros adicionados/mesclados com sucesso ({qtd_add} novos/atualizados; total {len(est_merged['dados'])} registros)!"
+                            st.toast(msg_ok, icon="➕")
                     else:
                         est_norm = normalizar_payload_estudio(obj_parsed)
-                        aplicar_estrutura_estudio(est_norm, limpar_changelog=True, incrementar_seq=True)
+                        aplicar_estrutura_estudio(
+                            est_norm,
+                            config_grafico_override=cfg_backup_override,
+                            limpar_changelog=True,
+                            incrementar_seq=True,
+                        )
                         msg_ok = f"Tabela substituída com sucesso ({len(est_norm['dados'])} registros)!" if est_existente else f"Dados carregados no Estúdio ({len(est_norm['dados'])} registros)!"
                         st.toast(msg_ok, icon="🎉")
 
