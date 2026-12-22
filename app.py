@@ -5904,12 +5904,26 @@ def renderizar_secao_tabela_e_kpis() -> None:
     if busca_txt and busca_txt.strip():
         df_filtrado = filtrar_dataframe_busca_rapida(df_filtrado, busca_txt)
 
-    if col_ord_norm and col_ord_norm in df_filtrado.columns:
+    if col_ord_norm and col_ord_norm in df_filtrado.columns and not df_filtrado.empty:
+        tipo_ord_c = (col_map.get(col_ord_norm) or {}).get("type", "")
+        ser_ord = df_filtrado[col_ord_norm]
+        ser_num_ord = pd.to_numeric(ser_ord, errors="coerce")
+        qtd_nao_vazios = int(ser_ord.map(lambda v: v is not None and not (isinstance(v, float) and np.isnan(v)) and str(v).strip() != "").sum())
+        eh_ord_num = (
+            pd.api.types.is_numeric_dtype(ser_ord)
+            or tipo_ord_c in ("number", "currency", "percent")
+            or (qtd_nao_vazios > 0 and int(ser_num_ord.notna().sum()) >= max(1, int(qtd_nao_vazios * 0.7)))
+        )
         df_filtrado = df_filtrado.sort_values(
             by=col_ord_norm,
             ascending=(dir_ord_sel == "asc"),
             na_position="last",
             kind="mergesort",
+            key=(
+                (lambda ser: pd.to_numeric(ser, errors="coerce"))
+                if eh_ord_num
+                else (lambda ser: ser.map(lambda v: None if (v is None or (isinstance(v, float) and np.isnan(v)) or str(v).strip() == "") else _norm_txt_filtro(v)))
+            ),
         )
 
     qtd_tot_reg = len(df_orig)
@@ -7906,11 +7920,17 @@ def renderizar_app_principal() -> None:
                                 if bm_so_paises_exist
                                 else list(paises_bm.keys())
                             )
+                            ano_como_str = any(
+                                isinstance(r_ex.get(bm_col_ano_dest), str)
+                                for r_ex in (est_bm.get("dados") or [])[:50]
+                                if isinstance(r_ex, dict) and r_ex.get(bm_col_ano_dest) not in (None, "")
+                            )
                             dados_lote_bm: List[Dict[str, Any]] = []
                             for iso3_a in isos_alvo:
                                 nome_pais_out = existentes_iso_nome.get(iso3_a) or _PAISES_PT_POR_ISO3.get(iso3_a) or paises_bm[iso3_a]
                                 for yr_a in range(int(bm_ini), int(bm_fim) + 1):
-                                    linha_a: Dict[str, Any] = {bm_col_pais_dest: nome_pais_out, bm_col_ano_dest: yr_a}
+                                    ano_val_out: Any = str(yr_a) if ano_como_str else yr_a
+                                    linha_a: Dict[str, Any] = {bm_col_pais_dest: nome_pais_out, bm_col_ano_dest: ano_val_out}
                                     tem_val_a = False
                                     for cid in bm_inds_sel:
                                         v_bm = series_bm[cid].get((iso3_a, yr_a))
