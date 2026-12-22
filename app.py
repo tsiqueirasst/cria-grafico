@@ -3278,6 +3278,153 @@ def _renderizar_controles_serie_historica(sufixo_key: str) -> Optional[Dict[str,
     }
 
 
+_BANCO_MUNDIAL_INDICADORES: Dict[str, Dict[str, str]] = {
+    "NY.GDP.MKTP.CD": {
+        "key": "pib_nominal_usd",
+        "label": "PIB Nominal (US$)",
+        "type": "currency",
+        "unidade": "US$",
+        "direcao_ideal": "maior",
+        "fonte": "Banco Mundial (WDI — NY.GDP.MKTP.CD)",
+    },
+    "NY.GDP.MKTP.KD.ZG": {
+        "key": "crescimento_pib_pct",
+        "label": "Crescimento Real do PIB (%)",
+        "type": "percent",
+        "unidade": "%",
+        "direcao_ideal": "maior",
+        "fonte": "Banco Mundial (WDI — NY.GDP.MKTP.KD.ZG)",
+    },
+    "NY.GDP.PCAP.CD": {
+        "key": "pib_per_capita_usd",
+        "label": "PIB per Capita (US$)",
+        "type": "currency",
+        "unidade": "US$",
+        "direcao_ideal": "maior",
+        "fonte": "Banco Mundial (WDI — NY.GDP.PCAP.CD)",
+    },
+    "FP.CPI.TOTL.ZG": {
+        "key": "inflacao_cpi_pct",
+        "label": "Inflação Anual CPI (%)",
+        "type": "percent",
+        "unidade": "%",
+        "direcao_ideal": "menor",
+        "fonte": "Banco Mundial (WDI — FP.CPI.TOTL.ZG)",
+    },
+}
+
+_PAISES_PT_POR_ISO3: Dict[str, str] = {
+    "AFG": "Afeganistão", "ZAF": "África do Sul", "ALB": "Albânia", "DEU": "Alemanha",
+    "AND": "Andorra", "AGO": "Angola", "SAU": "Arábia Saudita", "DZA": "Argélia",
+    "ARG": "Argentina", "ARM": "Armênia", "AUS": "Austrália", "AUT": "Áustria",
+    "AZE": "Azerbaijão", "BHS": "Bahamas", "BHR": "Bahrein", "BGD": "Bangladesh",
+    "BRB": "Barbados", "BEL": "Bélgica", "BLZ": "Belize", "BEN": "Benim",
+    "BLR": "Bielorrússia", "BOL": "Bolívia", "BIH": "Bósnia e Herzegovina", "BWA": "Botsuana",
+    "BRA": "Brasil", "BRN": "Brunei", "BGR": "Bulgária", "BFA": "Burkina Faso",
+    "BDI": "Burundi", "BTN": "Butão", "CPV": "Cabo Verde", "CMR": "Camarões",
+    "KHM": "Camboja", "CAN": "Canadá", "QAT": "Catar", "KAZ": "Cazaquistão",
+    "TCD": "Chade", "CHL": "Chile", "CHN": "China", "CYP": "Chipre",
+    "COL": "Colômbia", "COM": "Comores", "COG": "Congo", "COD": "RD Congo",
+    "KOR": "Coreia do Sul", "PRK": "Coreia do Norte", "CIV": "Costa do Marfim", "CRI": "Costa Rica",
+    "HRV": "Croácia", "CUB": "Cuba", "DNK": "Dinamarca", "DJI": "Djibuti",
+    "EGY": "Egito", "SLV": "El Salvador", "ARE": "Emirados Árabes Unidos", "ECU": "Equador",
+    "ERI": "Eritreia", "SVK": "Eslováquia", "SVN": "Eslovênia", "ESP": "Espanha",
+    "USA": "Estados Unidos", "EST": "Estônia", "ETH": "Etiópia", "FJI": "Fiji",
+    "PHL": "Filipinas", "FIN": "Finlândia", "FRA": "França", "GAB": "Gabão",
+    "GMB": "Gâmbia", "GHA": "Gana", "GEO": "Geórgia", "GRD": "Granada",
+    "GRC": "Grécia", "GTM": "Guatemala", "GUY": "Guiana", "GIN": "Guiné",
+    "GNQ": "Guiné Equatorial", "HTI": "Haiti", "HND": "Honduras", "HKG": "Hong Kong",
+    "HUN": "Hungria", "YEM": "Iêmen", "IND": "Índia", "IDN": "Indonésia",
+    "IRN": "Irã", "IRQ": "Iraque", "IRL": "Irlanda", "ISL": "Islândia",
+    "ISR": "Israel", "ITA": "Itália", "JAM": "Jamaica", "JPN": "Japão",
+    "JOR": "Jordânia", "KEN": "Quênia", "KWT": "Kuwait", "LAO": "Laos",
+    "LVA": "Letônia", "LBN": "Líbano", "LBR": "Libéria", "LBY": "Líbia",
+    "LTU": "Lituânia", "LUX": "Luxemburgo", "MKD": "Macedônia do Norte", "MDG": "Madagascar",
+    "MYS": "Malásia", "MWI": "Malawi", "MDV": "Maldivas", "MLI": "Mali",
+    "MLT": "Malta", "MAR": "Marrocos", "MUS": "Maurício", "MRT": "Mauritânia",
+    "MEX": "México", "MMR": "Mianmar", "MOZ": "Moçambique", "MDA": "Moldávia",
+    "MCO": "Mônaco", "MNG": "Mongólia", "MNE": "Montenegro", "NAM": "Namíbia",
+    "NPL": "Nepal", "NIC": "Nicarágua", "NER": "Níger", "NGA": "Nigéria",
+    "NOR": "Noruega", "NZL": "Nova Zelândia", "OMN": "Omã", "NLD": "Países Baixos",
+    "PAK": "Paquistão", "PAN": "Panamá", "PNG": "Papua-Nova Guiné", "PRY": "Paraguai",
+    "PER": "Peru", "POL": "Polônia", "PRT": "Portugal", "GBR": "Reino Unido",
+    "CZE": "Tchéquia", "DOM": "República Dominicana", "ROU": "Romênia", "RWA": "Ruanda",
+    "RUS": "Rússia", "SEN": "Senegal", "SRB": "Sérvia", "SGP": "Singapura",
+    "SYR": "Síria", "SOM": "Somália", "LKA": "Sri Lanka", "SDN": "Sudão",
+    "SWE": "Suécia", "CHE": "Suíça", "SUR": "Suriname", "THA": "Tailândia",
+    "TWN": "Taiwan", "TZA": "Tanzânia", "TGO": "Togo", "TTO": "Trinidad e Tobago",
+    "TUN": "Tunísia", "TKM": "Turcomenistão", "TUR": "Turquia", "UKR": "Ucrânia",
+    "UGA": "Uganda", "URY": "Uruguai", "UZB": "Uzbequistão", "VEN": "Venezuela",
+    "VNM": "Vietnã", "ZMB": "Zâmbia", "ZWE": "Zimbábue",
+}
+
+_ALIASES_PAIS_ISO3: Dict[str, str] = {
+    "eua": "USA", "us": "USA", "estados unidos da america": "USA",
+    "holanda": "NLD", "republica tcheca": "CZE", "inglaterra": "GBR",
+    "reino unido da gra bretanha": "GBR", "emirados arabes": "ARE",
+    "coreia": "KOR", "republica dominicana": "DOM", "russia": "RUS",
+}
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def obter_paises_banco_mundial() -> Dict[str, str]:
+    """Retorna {iso3: nome_en} apenas de países soberanos (exclui agregados regionais)."""
+    url = "https://api.worldbank.org/v2/country?format=json&per_page=400"
+    paises: Dict[str, str] = {}
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "cria-grafico-streamlit/1.0"})
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            if getattr(resp, "status", 200) == 200:
+                raw = json.loads(resp.read().decode("utf-8"))
+                if isinstance(raw, list) and len(raw) >= 2 and isinstance(raw[1], list):
+                    for it in raw[1]:
+                        iso3 = str(it.get("id") or "").strip().upper()
+                        reg_id = str(((it.get("region") or {}).get("id")) or "").strip().upper()
+                        nome = str(it.get("name") or "").strip()
+                        if iso3 and len(iso3) == 3 and reg_id and reg_id != "NA" and nome:
+                            paises[iso3] = nome
+    except Exception:
+        pass
+    return paises
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def buscar_indicador_banco_mundial(
+    ind_code: str,
+    ano_ini: int,
+    ano_fim: int,
+) -> Dict[Tuple[str, int], float]:
+    """Consulta um indicador na API oficial do Banco Mundial e retorna {(iso3, ano): valor}."""
+    resultados: Dict[Tuple[str, int], float] = {}
+    pagina = 1
+    total_paginas = 1
+    while pagina <= total_paginas and pagina <= 6:
+        url = (
+            f"https://api.worldbank.org/v2/country/all/indicator/{ind_code}"
+            f"?date={int(ano_ini)}:{int(ano_fim)}&format=json&per_page=20000&page={pagina}"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "cria-grafico-streamlit/1.0"})
+            with urllib.request.urlopen(req, timeout=12.0) as resp:
+                if getattr(resp, "status", 200) != 200:
+                    break
+                raw = json.loads(resp.read().decode("utf-8"))
+                if not isinstance(raw, list) or len(raw) < 2 or not isinstance(raw[1], list):
+                    break
+                meta = raw[0] if isinstance(raw[0], dict) else {}
+                total_paginas = int(meta.get("pages") or 1)
+                for row in raw[1]:
+                    iso3 = str(row.get("countryiso3code") or "").strip().upper()
+                    dt_s = str(row.get("date") or "").strip()
+                    val = row.get("value")
+                    if iso3 and dt_s.isdigit() and val is not None:
+                        resultados[(iso3, int(dt_s))] = float(val)
+        except Exception:
+            break
+        pagina += 1
+    return resultados
+
+
 _OPCOES_METODOLOGIA_IA = [
     ("oficial", "🏛️ Oficial do país (ex.: IBGE / Banco Central / Tesouro)"),
     ("internacional", "🌍 Comparável internacional (FMI / Banco Mundial)"),
@@ -7397,9 +7544,18 @@ def renderizar_app_principal() -> None:
     with st.expander("🤖 Criar com IA / Pedir Alterações (Google AI Studio + Tampermonkey)", **_exp_ia_kwargs):
         est_at = st.session_state.get("estudio_atual")
         if est_at:
-            aba_alt, aba_novo, aba_import = st.tabs(["🔄 Pedir Alteração no Projeto Atual", "✨ Criar Novo Tema do Zero", "📥 Importar Backup (.json)"])
+            aba_alt, aba_novo, aba_bm, aba_import = st.tabs([
+                "🔄 Pedir Alteração no Projeto Atual",
+                "✨ Criar Novo Tema do Zero",
+                "🏦 Banco Mundial (Oficial)",
+                "📥 Importar Backup (.json)",
+            ])
         else:
-            aba_novo, aba_import = st.tabs(["✨ Criar Novo Tema com IA", "📥 Importar Backup (.json)"])
+            aba_novo, aba_bm, aba_import = st.tabs([
+                "✨ Criar Novo Tema com IA",
+                "🏦 Banco Mundial (Oficial)",
+                "📥 Importar Backup (.json)",
+            ])
             aba_alt = None
 
         if aba_alt is not None:
@@ -7592,6 +7748,242 @@ def renderizar_app_principal() -> None:
                 )
             else:
                 st.info("✍️ **Digite o tema desejado acima e aperte Enter** (ou cole uma imagem com **Ctrl+V**) para liberar o botão do Google AI Studio.")
+
+        with aba_bm:
+            st.caption(
+                "🌐 Busca direta e gratuita na **API oficial do Banco Mundial (WDI)** — sem gastar tokens de IA. "
+                "Traz os dados anuais fechados oficiais (mesma base usada nos gráficos de PIB do Google) e grava a fonte exata em cada coluna."
+            )
+            ano_corrente_bm = datetime.now().year
+            bm_c1, bm_c2, bm_c3 = st.columns([1.0, 1.0, 2.2], vertical_alignment="bottom")
+            bm_ini = bm_c1.number_input(
+                "Ano inicial",
+                min_value=1960,
+                max_value=ano_corrente_bm,
+                value=1995,
+                step=1,
+                key="inp_bm_ano_ini",
+                on_change=_manter_expander_ia_aberto,
+            )
+            bm_fim = bm_c2.number_input(
+                "Ano final",
+                min_value=1960,
+                max_value=ano_corrente_bm,
+                value=max(1995, ano_corrente_bm - 1),
+                step=1,
+                key="inp_bm_ano_fim",
+                on_change=_manter_expander_ia_aberto,
+                help="O WDI do Banco Mundial publica anos fechados oficiais (anos ainda não fechados podem não ter dado).",
+            )
+            bm_inds_sel = bm_c3.multiselect(
+                "Indicadores oficiais do Banco Mundial",
+                options=list(_BANCO_MUNDIAL_INDICADORES.keys()),
+                default=["NY.GDP.MKTP.CD"],
+                format_func=lambda cid: _BANCO_MUNDIAL_INDICADORES[cid]["label"],
+                key="ms_bm_indicadores",
+                on_change=_manter_expander_ia_aberto,
+            )
+
+            bm_modo_apl = "novo"
+            bm_col_pais_dest = ""
+            bm_col_ano_dest = ""
+            bm_col_pib_dest = "(Criar coluna nova)"
+            bm_so_paises_exist = True
+            if est_at:
+                cols_est_bm = est_at.get("colunas") or []
+                keys_est_bm = [c["key"] for c in cols_est_bm if c.get("key")]
+                cmap_bm = {c["key"]: c for c in cols_est_bm if c.get("key")}
+                col_ano_bm_def = detectar_coluna_ano(cols_est_bm, est_at.get("dados") or [])
+                col_pais_bm_def = next(
+                    (k for k in keys_est_bm if re.search(r"pais|country", f"{k} {cmap_bm[k].get('label', '')}", re.I)),
+                    keys_est_bm[0] if keys_est_bm else "",
+                )
+                tem_chaves_bm = bool(col_pais_bm_def and col_ano_bm_def)
+                op_apl_bm = (
+                    ["🔄 Atualizar / preencher tabela atual (por País + Ano)", "✨ Criar nova tabela oficial do zero"]
+                    if tem_chaves_bm
+                    else ["✨ Criar nova tabela oficial do zero"]
+                )
+                bm_modo_lbl = st.radio(
+                    "Como aplicar os dados do Banco Mundial:",
+                    options=op_apl_bm,
+                    horizontal=True,
+                    key="rad_bm_modo_apl",
+                    on_change=_manter_expander_ia_aberto,
+                )
+                if bm_modo_lbl.startswith("🔄") and tem_chaves_bm:
+                    bm_modo_apl = "mesclar"
+                    bm_col_pais_dest = col_pais_bm_def
+                    bm_col_ano_dest = col_ano_bm_def
+                    if "NY.GDP.MKTP.CD" in bm_inds_sel:
+                        cand_pib = next(
+                            (
+                                c["key"] for c in cols_est_bm
+                                if c.get("type") == "currency"
+                                and re.search(r"pib|gdp", f"{c.get('key', '')} {c.get('label', '')}", re.I)
+                                and not re.search(r"capita", f"{c.get('key', '')} {c.get('label', '')}", re.I)
+                            ),
+                            "(Criar coluna nova)",
+                        )
+                        op_pib_dest = ["(Criar coluna nova)"] + [c["key"] for c in cols_est_bm if c.get("type") in ("currency", "number")]
+                        bm_col_pib_dest = st.selectbox(
+                            "Coluna destino para PIB Nominal (US$)",
+                            options=op_pib_dest,
+                            index=op_pib_dest.index(cand_pib) if cand_pib in op_pib_dest else 0,
+                            format_func=lambda k: "(Criar nova coluna 'PIB Nominal (US$)')" if k == "(Criar coluna nova)" else f"{cmap_bm[k]['label']} [{cmap_bm[k].get('unidade') or 'unid.'}]",
+                            key="sel_bm_col_pib_dest",
+                            on_change=_manter_expander_ia_aberto,
+                        )
+                    bm_so_paises_exist = st.checkbox(
+                        "Atualizar apenas os países que já existem na tabela atual (não adicionar países extras)",
+                        value=True,
+                        key="chk_bm_so_existentes",
+                        on_change=_manter_expander_ia_aberto,
+                    )
+
+            if st.button(
+                "🏦 Buscar Dados Oficiais no Banco Mundial Agora",
+                type="primary",
+                use_container_width=True,
+                disabled=not bool(bm_inds_sel) or int(bm_ini) > int(bm_fim),
+                key="btn_exec_banco_mundial",
+                on_click=_manter_expander_ia_aberto,
+            ):
+                with st.spinner("Consultando API oficial do Banco Mundial (WDI)..."):
+                    paises_bm = obter_paises_banco_mundial()
+                    if not paises_bm:
+                        st.error("Não foi possível consultar a lista de países do Banco Mundial no momento. Tente novamente em instantes.")
+                    else:
+                        series_bm = {
+                            cid: buscar_indicador_banco_mundial(cid, int(bm_ini), int(bm_fim))
+                            for cid in bm_inds_sel
+                        }
+                        # Mapeia nomes normalizados (PT + EN + aliases) -> iso3
+                        norm_to_iso: Dict[str, str] = {}
+                        for iso3_c, nome_en_c in paises_bm.items():
+                            norm_to_iso[_norm_txt_filtro(nome_en_c)] = iso3_c
+                            if iso3_c in _PAISES_PT_POR_ISO3:
+                                norm_to_iso[_norm_txt_filtro(_PAISES_PT_POR_ISO3[iso3_c])] = iso3_c
+                        for al_k, al_iso in _ALIASES_PAIS_ISO3.items():
+                            if al_iso in paises_bm:
+                                norm_to_iso[al_k] = al_iso
+
+                        if bm_modo_apl == "mesclar" and est_at:
+                            salvar_snapshot_undo("Antes de atualizar dados oficiais do Banco Mundial")
+                            est_bm = json.loads(json.dumps(est_at))
+                            existentes_iso_nome: Dict[str, str] = {}
+                            for r_ex in est_bm.get("dados") or []:
+                                nm_ex = str(r_ex.get(bm_col_pais_dest) or "").strip()
+                                if nm_ex:
+                                    iso_match = norm_to_iso.get(_norm_txt_filtro(nm_ex))
+                                    if iso_match and iso_match not in existentes_iso_nome:
+                                        existentes_iso_nome[iso_match] = nm_ex
+
+                            novas_cols_bm: List[Dict[str, Any]] = []
+                            mapa_cid_key: Dict[str, str] = {}
+                            fontes_bm_add: List[str] = []
+                            for cid in bm_inds_sel:
+                                spec = _BANCO_MUNDIAL_INDICADORES[cid]
+                                if cid == "NY.GDP.MKTP.CD" and bm_col_pib_dest != "(Criar coluna nova)":
+                                    k_dest = bm_col_pib_dest
+                                    if isinstance((est_bm.get("sugestoes") or {}).get("_backup_moeda_orig"), dict):
+                                        est_bm["sugestoes"]["_backup_moeda_orig"].pop(k_dest, None)
+                                    for c_ex in est_bm.get("colunas") or []:
+                                        if c_ex.get("key") == k_dest:
+                                            c_ex["type"] = "currency"
+                                            c_ex["unidade"] = "US$"
+                                            c_ex["fonte"] = spec["fonte"]
+                                            if "R$" in str(c_ex.get("label") or ""):
+                                                c_ex["label"] = str(c_ex["label"]).replace("R$", "US$")
+                                else:
+                                    k_dest = spec["key"]
+                                    novas_cols_bm.append(dict(spec))
+                                mapa_cid_key[cid] = k_dest
+                                fontes_bm_add.append(f"{spec['label']} → {spec['fonte']}")
+
+                            isos_alvo = (
+                                list(existentes_iso_nome.keys())
+                                if bm_so_paises_exist
+                                else list(paises_bm.keys())
+                            )
+                            dados_lote_bm: List[Dict[str, Any]] = []
+                            for iso3_a in isos_alvo:
+                                nome_pais_out = existentes_iso_nome.get(iso3_a) or _PAISES_PT_POR_ISO3.get(iso3_a) or paises_bm[iso3_a]
+                                for yr_a in range(int(bm_ini), int(bm_fim) + 1):
+                                    linha_a: Dict[str, Any] = {bm_col_pais_dest: nome_pais_out, bm_col_ano_dest: yr_a}
+                                    tem_val_a = False
+                                    for cid in bm_inds_sel:
+                                        v_bm = series_bm[cid].get((iso3_a, yr_a))
+                                        if v_bm is not None:
+                                            linha_a[mapa_cid_key[cid]] = v_bm
+                                            tem_val_a = True
+                                    if tem_val_a:
+                                        dados_lote_bm.append(linha_a)
+
+                            est_merged_bm, qtd_bm = mesclar_lote_estudio(
+                                est_bm,
+                                {"colunas": novas_cols_bm, "dados": dados_lote_bm, "fontes": fontes_bm_add},
+                            )
+                            aplicar_estrutura_estudio(
+                                est_merged_bm,
+                                config_grafico_override=st.session_state.get("config_grafico"),
+                                limpar_changelog=False,
+                                incrementar_seq=True,
+                            )
+                            registrar_changelog(f"Atualizou {qtd_bm} registro(s) com dados oficiais do Banco Mundial ({int(bm_ini)}–{int(bm_fim)})")
+                            st.session_state["_ai_load_flash"] = f"✅ Banco Mundial aplicado com sucesso ({qtd_bm} registros atualizados/mesclados)!"
+                            st.toast(f"Banco Mundial: {qtd_bm} registros atualizados!", icon="🏦")
+                            st.rerun()
+                        else:
+                            salvar_snapshot_undo("Antes de carregar dados oficiais do Banco Mundial")
+                            cols_novo_bm: List[Dict[str, Any]] = [
+                                {"key": "pais", "label": "País", "type": "text", "unidade": "", "direcao_ideal": "neutro", "fonte": "Banco Mundial (WDI)"},
+                                {"key": "ano", "label": "Ano", "type": "date", "unidade": "", "direcao_ideal": "neutro", "fonte": "Banco Mundial (WDI)"},
+                            ]
+                            for cid in bm_inds_sel:
+                                cols_novo_bm.append(dict(_BANCO_MUNDIAL_INDICADORES[cid]))
+                            dados_novo_bm: List[Dict[str, Any]] = []
+                            for iso3_n, nome_en_n in paises_bm.items():
+                                nome_pt_n = _PAISES_PT_POR_ISO3.get(iso3_n) or nome_en_n
+                                for yr_n in range(int(bm_ini), int(bm_fim) + 1):
+                                    row_n: Dict[str, Any] = {"pais": nome_pt_n, "ano": yr_n}
+                                    tem_vn = False
+                                    for cid in bm_inds_sel:
+                                        v_n = series_bm[cid].get((iso3_n, yr_n))
+                                        if v_n is not None:
+                                            row_n[_BANCO_MUNDIAL_INDICADORES[cid]["key"]] = v_n
+                                            tem_vn = True
+                                    if tem_vn:
+                                        dados_novo_bm.append(row_n)
+
+                            dados_novo_bm.sort(key=lambda r: (_norm_txt_filtro(r["pais"]), int(r["ano"])))
+                            c0_bm = _BANCO_MUNDIAL_INDICADORES[bm_inds_sel[0]]
+                            payload_novo_bm = {
+                                "titulo": f"Indicadores Econômicos Oficiais — Banco Mundial ({int(bm_ini)}–{int(bm_fim)})",
+                                "resumo_contexto": "Série histórica oficial obtida diretamente da API do Banco Mundial (World Development Indicators).",
+                                "data_referencia": f"{int(bm_ini)}–{int(bm_fim)} (Banco Mundial WDI)",
+                                "fontes": [f"{_BANCO_MUNDIAL_INDICADORES[cid]['label']} → {_BANCO_MUNDIAL_INDICADORES[cid]['fonte']}" for cid in bm_inds_sel],
+                                "colunas": cols_novo_bm,
+                                "dados": dados_novo_bm,
+                                "sugestoes": {
+                                    "ordenacao_padrao": {"coluna": "ano", "direcao": "asc"},
+                                    "grafico_padrao": {
+                                        "titulo_grafico": f"{c0_bm['label']} ao Longo do Tempo ({int(bm_ini)}–{int(bm_fim)})",
+                                        "eixo_x": "ano",
+                                        "entidade_coluna": "pais",
+                                        "entidade_valor": "Brasil",
+                                        "series": [{"coluna": c0_bm["key"], "tipo": "Barras Verticais", "eixo_y": "Esquerdo", "cor": "#38BDF8", "colorir_por_sinal": False}],
+                                        "escala": "Eixo Duplo" if len(bm_inds_sel) > 1 else "Bruto",
+                                        "mostrar_todos_x": False,
+                                        "top_n": 0,
+                                    },
+                                },
+                            }
+                            norm_bm = normalizar_payload_estudio(payload_novo_bm)
+                            aplicar_estrutura_estudio(norm_bm, limpar_changelog=True, incrementar_seq=True)
+                            st.session_state["_ai_load_flash"] = f"✅ Banco Mundial carregado com sucesso ({len(norm_bm['dados'])} registros oficiais)!"
+                            st.toast(f"Banco Mundial: {len(norm_bm['dados'])} registros carregados!", icon="🏦")
+                            st.rerun()
 
         with aba_import:
             arq_up = st.file_uploader("Subir arquivo .json exportado anteriormente", type=["json"], key="up_json_backup")
