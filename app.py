@@ -2145,6 +2145,7 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
                     "type": _inferir_tipo_coluna(vals),
                     "unidade": "",
                     "direcao_ideal": "maior",
+                    "fonte": "",
                 }
             )
         return {
@@ -2195,6 +2196,7 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
                         "type": tipo,
                         "unidade": unid_c,
                         "direcao_ideal": str(c.get("direcao_ideal") or "neutro"),
+                        "fonte": str(c.get("fonte") or "").strip(),
                     }
                 )
 
@@ -2210,6 +2212,7 @@ def normalizar_payload_estudio(obj: Any) -> Dict[str, Any]:
                         "type": _inferir_tipo_coluna(vals),
                         "unidade": "",
                         "direcao_ideal": "neutro",
+                        "fonte": "",
                     }
                 )
 
@@ -2289,11 +2292,16 @@ def mesclar_lote_estudio(estudio_base: Dict[str, Any], lote_obj: Any) -> Tuple[D
         novos_raw = []
 
     colunas_base = [dict(c) for c in (estudio_base.get("colunas") or []) if isinstance(c, dict)]
-    keys_base = {c.get("key") for c in colunas_base if c.get("key")}
+    mapa_cols_base = {c.get("key"): c for c in colunas_base if c.get("key")}
     for c_novo in (lote_obj.get("colunas") or []):
-        if isinstance(c_novo, dict) and c_novo.get("key") and c_novo.get("key") not in keys_base:
+        if not isinstance(c_novo, dict) or not c_novo.get("key"):
+            continue
+        k_cn = c_novo.get("key")
+        if k_cn not in mapa_cols_base:
             colunas_base.append(dict(c_novo))
-            keys_base.add(c_novo.get("key"))
+            mapa_cols_base[k_cn] = colunas_base[-1]
+        elif str(c_novo.get("fonte") or "").strip():
+            mapa_cols_base[k_cn]["fonte"] = str(c_novo["fonte"]).strip()
     dados_atuais = [dict(r) for r in (estudio_base.get("dados") or []) if isinstance(r, dict)]
     lote_norm = normalizar_payload_estudio({
         "colunas": colunas_base,
@@ -3159,14 +3167,15 @@ REGRAS DE FORMATO OBRIGATÓRIAS:
   "titulo": "Título analítico claro do tema",
   "resumo_contexto": "Resumo curto explicando o recorte e unidade dos dados",
   "data_referencia": "Ex: Fechamento 2025 / Revisão Dezembro 2026 (indique se o ano atual é parcial)",
-  "fontes": ["Órgão oficial + base/critério + mês/ano da revisão (ex.: IBGE — Contas Nacionais, dez/2026)"],
+  "fontes": ["Indicador/Coluna → Órgão oficial + base/critério + mês/ano da revisão (OBRIGATÓRIO informar todas as fontes)"],
   "colunas": [
     {
       "key": "identificador_snake_case",
       "label": "Nome Legível da Coluna",
       "type": "text | number | currency | percent | date",
       "unidade": "Ex: R$, R$ bi, R$ tri, %, mi, hab, km² ou vazio",
-      "direcao_ideal": "maior | menor | neutro"
+      "direcao_ideal": "maior | menor | neutro",
+      "fonte": "Fonte específica desta coluna (ex.: Banco Mundial WDI, IBGE Contas Nacionais, Banco Central SGS)"
     }
     (Para colunas de ano/período como "ano", use "type": "date" ou "text" para não abreviar o número do ano.)
   ],
@@ -4883,6 +4892,28 @@ def construir_figura_plotly(
         if qtd_plotada != total_apos_agg
         else f"{qtd_plotada} registros"
     )
+    fontes_series_graf: List[str] = []
+    for s_f in series:
+        meta_sf = col_map.get(s_f.get("coluna") or "") or {}
+        f_col = str(meta_sf.get("fonte") or "").strip()
+        if f_col:
+            item_f = f"{meta_sf.get('label', s_f.get('coluna'))}: {f_col}"
+            if item_f not in fontes_series_graf:
+                fontes_series_graf.append(item_f)
+    fontes_est_graf = [str(f).strip() for f in (estudio.get("fontes") or []) if str(f).strip()]
+    fontes_usar = fontes_series_graf if fontes_series_graf else fontes_est_graf
+    data_ref_graf = str(estudio.get("data_referencia") or "").strip()
+    fonte_rodape_txt = ""
+    if fontes_usar:
+        f_joined = " · ".join(fontes_usar)
+        if len(f_joined) > 165:
+            f_joined = f_joined[:162].rstrip() + "..."
+        fonte_rodape_txt = f"Fonte(s): {f_joined}"
+        if data_ref_graf and data_ref_graf.lower() not in f_joined.lower():
+            fonte_rodape_txt += f" · Ref.: {data_ref_graf}"
+    elif data_ref_graf:
+        fonte_rodape_txt = f"Ref.: {data_ref_graf}"
+
     sub_linha = f"{subtitulo_cfg} · Exibindo {sub_reg}" if subtitulo_cfg else f"Exibindo {sub_reg}"
     titulo_texto = (
         f"{titulo_base}<br><span style='font-size:12px;color:#94A3B8;font-weight:500;'>{sub_linha}</span>"
@@ -4894,11 +4925,12 @@ def construir_figura_plotly(
     exibir_todos_x_final = bool(cfg.get("mostrar_todos_x", True)) or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
     exibir_todos_y_horiz = bool(cfg.get("mostrar_todos_x", True)) or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
 
+    extra_rodape_px = 22 if fonte_rodape_txt else 0
     if tipo_principal in ("Pizza", "Rosca"):
         legend_cfg = dict(orientation="h", yanchor="top", y=-0.06, xanchor="center", x=0.5)
         pad_legenda = 20
         margem_topo = 80
-        margem_baixo = 48
+        margem_baixo = 48 + extra_rodape_px
         altura_final = altura
     else:
         qtd_series_leg = max(1, len(fig.data))
@@ -4907,11 +4939,11 @@ def construir_figura_plotly(
         if side_x == "top":
             legend_cfg = dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0)
             margem_topo = 155 if (exibir_todos_x_final and not tem_barra_horiz) else 108
-            margem_baixo = 52 + linhas_leg_est * 22
+            margem_baixo = 52 + linhas_leg_est * 22 + extra_rodape_px
         else:
             legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
             margem_topo = 78 + pad_legenda
-            margem_baixo = 115 if (exibir_todos_x_final and not tem_barra_horiz) else 40
+            margem_baixo = (115 if (exibir_todos_x_final and not tem_barra_horiz) else 40) + extra_rodape_px
         altura_final = max(altura, altura + (linhas_leg_est - 1) * 20)
 
     cats_lista = [str(v) for v in x_vals.tolist()]
@@ -5054,6 +5086,20 @@ def construir_figura_plotly(
         layout_kwargs["autosize"] = False
 
     fig.update_layout(**layout_kwargs)
+    if fonte_rodape_txt:
+        fig.add_annotation(
+            text=html.escape(fonte_rodape_txt),
+            xref="paper",
+            yref="paper",
+            x=0.0,
+            y=-0.02,
+            yshift=-max(26, margem_baixo - 20) if not (tipo_principal not in ("Pizza", "Rosca") and side_x == "top") else -max(44, margem_baixo - 16),
+            xanchor="left",
+            yanchor="top",
+            showarrow=False,
+            font=dict(size=10.5, color="#94A3B8"),
+            align="left",
+        )
     return fig, avisos, alerta_escala_diferente
 
 
@@ -5231,13 +5277,30 @@ def renderizar_secao_tabela_e_kpis() -> None:
         df_orig = df_orig[col_keys]
     col_map = {c["key"]: c for c in colunas}
 
-    with st.expander("📚 Fontes e Data de Referência", expanded=False):
-        st.write(f"**Data / Período de Referência:** {est.get('data_referencia') or 'Não informada'}")
-        fontes = est.get("fontes") or []
-        if fontes:
-            for f in fontes:
+    fontes_geral = [str(f).strip() for f in (est.get("fontes") or []) if str(f).strip()]
+    cols_com_fonte = [c for c in colunas if str(c.get("fonte") or "").strip()]
+    ref_txt_hdr = str(est.get("data_referencia") or "").strip() or "Não informada"
+    resumo_fontes_lbl = " · ".join(
+        [f"{c['label']}: {c['fonte']}" for c in cols_com_fonte[:4]]
+        if cols_com_fonte
+        else fontes_geral[:3]
+    )
+    if resumo_fontes_lbl:
+        st.caption(f"📚 **Fontes:** {resumo_fontes_lbl} · **Ref.:** {ref_txt_hdr}")
+    else:
+        st.caption(f"📚 **Fontes:** Não informadas · **Ref.:** {ref_txt_hdr}")
+
+    with st.expander("📚 Fontes e Data de Referência (detalhes por coluna)", expanded=False):
+        st.write(f"**Data / Período de Referência:** {ref_txt_hdr}")
+        if cols_com_fonte:
+            st.markdown("**Fontes por indicador/coluna:**")
+            for c_f in cols_com_fonte:
+                st.markdown(f"- **{c_f['label']}:** {c_f['fonte']}")
+        if fontes_geral:
+            st.markdown("**Fontes gerais do conjunto de dados:**")
+            for f in fontes_geral:
                 st.markdown(f"- {f}")
-        else:
+        if not cols_com_fonte and not fontes_geral:
             st.caption("Nenhuma fonte listada para este conjunto de dados.")
 
     flt_salvo = st.session_state.get("filtros_ativos_resumo") or {}
