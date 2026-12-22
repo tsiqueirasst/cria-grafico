@@ -5522,7 +5522,19 @@ def renderizar_estudio_grafico() -> None:
                 if cand_ent and cfg.get("eixo_x") in df_fonte.columns and df_fonte[cfg["eixo_x"]].nunique() < len(df_fonte):
                     ent_col_at = cand_ent
             if ent_col_at and ent_col_at in df_fonte.columns:
-                op_ents = ["(Todos)"] + sorted({str(v) for v in df_fonte[ent_col_at].dropna().tolist() if str(v).strip()})
+                import unicodedata as _ud_ent
+
+                def _chave_alfa_ent(texto: str) -> Tuple[str, str]:
+                    s_limpo = str(texto or "").strip()
+                    sem_acento = "".join(
+                        ch for ch in _ud_ent.normalize("NFKD", s_limpo) if not _ud_ent.combining(ch)
+                    ).lower()
+                    return (sem_acento, s_limpo.lower())
+
+                op_ents = ["(Todos)"] + sorted(
+                    {str(v).strip() for v in df_fonte[ent_col_at].dropna().tolist() if str(v).strip()},
+                    key=_chave_alfa_ent,
+                )
                 ent_val_at = cfg.get("entidade_valor") or "(Todos)"
                 if ent_val_at not in op_ents:
                     ent_val_at = "Brasil" if "Brasil" in op_ents else (op_ents[1] if len(op_ents) > 1 else "(Todos)")
@@ -6712,6 +6724,267 @@ def instalar_destravamento_scroll_expanders() -> None:
           }, true);
 
           pWin.setInterval(varrerTodosExpanders, 900);
+        }
+
+        if (!pWin.__cgSelectCenterGuardV1) {
+          pWin.__cgSelectCenterGuardV1 = true;
+
+          function normTxtSel(txt) {
+            try {
+              return String(txt || "")
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .toLowerCase();
+            } catch (_) {
+              return String(txt || "").replace(/\s+/g, " ").trim().toLowerCase();
+            }
+          }
+
+          function lerValorSelect(sbEl) {
+            if (!sbEl) return "";
+            var selRoot = sbEl.querySelector('div[data-baseweb="select"]') || sbEl;
+            var valNode = selRoot.querySelector("div[value]");
+            if (valNode) {
+              var vAttr = (valNode.getAttribute("value") || valNode.textContent || "").trim();
+              if (vAttr) return vAttr;
+            }
+            var inp = selRoot.querySelector("input");
+            if (inp && inp.value && inp.value.trim()) {
+              return inp.value.trim();
+            }
+            var txt = (selRoot.innerText || selRoot.textContent || "").replace(/\s+/g, " ").trim();
+            return txt;
+          }
+
+          function obterPopoverSelectAtivo() {
+            var pops = pDoc.querySelectorAll('div[data-baseweb="popover"]');
+            for (var i = pops.length - 1; i >= 0; i--) {
+              var p = pops[i];
+              var r = p.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0 && p.querySelector('[role="listbox"]')) {
+                return p;
+              }
+            }
+            return null;
+          }
+
+          function obterScrollElListbox(popover) {
+            var lb = popover.querySelector('[role="listbox"]');
+            if (!lb) return null;
+            if (lb.scrollHeight > lb.clientHeight + 2) return lb;
+            var cur = lb;
+            for (var i = 0; i < 4 && cur; i++) {
+              if (cur.scrollHeight > cur.clientHeight + 2) {
+                var cs = pWin.getComputedStyle(cur);
+                if (cs && (cs.overflowY === "auto" || cs.overflowY === "scroll" || cs.overflow === "auto" || cs.overflow === "scroll")) {
+                  return cur;
+                }
+              }
+              cur = cur.parentElement;
+            }
+            return lb.scrollHeight > lb.clientHeight + 2 ? lb : null;
+          }
+
+          function centralizarOpcaoNoContainer(scrollEl, optEl) {
+            var rScroll = scrollEl.getBoundingClientRect();
+            var rOpt = optEl.getBoundingClientRect();
+            var delta = (rOpt.top - rScroll.top) - (rScroll.height - rOpt.height) / 2;
+            scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + delta);
+          }
+
+          function encontrarOpcaoAlvo(scrollEl, targetNorm) {
+            var opts = scrollEl.querySelectorAll('[role="option"]');
+            for (var i = 0; i < opts.length; i++) {
+              var opt = opts[i];
+              if (opt.getAttribute("aria-selected") === "true") {
+                return opt;
+              }
+              if (targetNorm && normTxtSel(opt.innerText || opt.textContent) === targetNorm) {
+                return opt;
+              }
+            }
+            return null;
+          }
+
+          var estadoBuscaSel = { token: 0, cancelado: false };
+
+          function cancelarScrollSelect() {
+            estadoBuscaSel.cancelado = true;
+          }
+
+          function iniciarCentralizacaoSelect(targetRaw) {
+            var targetNorm = normTxtSel(targetRaw);
+            if (!targetNorm || targetNorm === "(todos)" || targetNorm === "(tabela inteira)") {
+              return;
+            }
+            var meuToken = ++estadoBuscaSel.token;
+            estadoBuscaSel.cancelado = false;
+            var tentativasEspera = 0;
+
+            function aoInteragirManual(ev) {
+              if (!ev) return;
+              if (ev.type === "input") {
+                cancelarScrollSelect();
+                return;
+              }
+              var popAt = obterPopoverSelectAtivo();
+              if (popAt && ev.target && popAt.contains(ev.target)) {
+                if (ev.type === "wheel" || ev.type === "touchmove") {
+                  cancelarScrollSelect();
+                }
+              }
+            }
+
+            pDoc.addEventListener("wheel", aoInteragirManual, { capture: true, passive: true });
+            pDoc.addEventListener("touchmove", aoInteragirManual, { capture: true, passive: true });
+            pDoc.addEventListener("input", aoInteragirManual, { capture: true });
+
+            function limparListeners() {
+              pDoc.removeEventListener("wheel", aoInteragirManual, { capture: true });
+              pDoc.removeEventListener("touchmove", aoInteragirManual, { capture: true });
+              pDoc.removeEventListener("input", aoInteragirManual, { capture: true });
+            }
+
+            function executarConfirmacaoFinal(scrollEl) {
+              pWin.setTimeout(function () {
+                if (estadoBuscaSel.cancelado || estadoBuscaSel.token !== meuToken) {
+                  limparListeners();
+                  return;
+                }
+                var pop = obterPopoverSelectAtivo();
+                if (!pop) {
+                  limparListeners();
+                  return;
+                }
+                var sEl = obterScrollElListbox(pop) || scrollEl;
+                var opt = encontrarOpcaoAlvo(sEl, targetNorm);
+                if (opt) {
+                  centralizarOpcaoNoContainer(sEl, opt);
+                }
+                limparListeners();
+              }, 70);
+            }
+
+            function buscarPorBinaria(scrollEl, lo, hi, iter) {
+              if (estadoBuscaSel.cancelado || estadoBuscaSel.token !== meuToken) {
+                limparListeners();
+                return;
+              }
+              var optAlvo = encontrarOpcaoAlvo(scrollEl, targetNorm);
+              if (optAlvo) {
+                centralizarOpcaoNoContainer(scrollEl, optAlvo);
+                executarConfirmacaoFinal(scrollEl);
+                return;
+              }
+              if (iter >= 14 || lo > hi) {
+                limparListeners();
+                return;
+              }
+              var opts = scrollEl.querySelectorAll('[role="option"]');
+              var listaAlfa = [];
+              for (var i = 0; i < opts.length; i++) {
+                var txtNorm = normTxtSel(opts[i].innerText || opts[i].textContent);
+                if (txtNorm && txtNorm.charAt(0) !== "(") {
+                  listaAlfa.push(txtNorm);
+                }
+              }
+              if (!listaAlfa.length) {
+                limparListeners();
+                return;
+              }
+              var primeiro = listaAlfa[0];
+              var ultimo = listaAlfa[listaAlfa.length - 1];
+              var mid = Math.floor((lo + hi) / 2);
+              var cmpUltimo = ultimo.localeCompare(targetNorm, "pt-BR", { sensitivity: "base" });
+              var cmpPrimeiro = primeiro.localeCompare(targetNorm, "pt-BR", { sensitivity: "base" });
+
+              if (iter === 0) {
+                scrollEl.scrollTop = mid;
+              } else if (cmpUltimo < 0) {
+                var novoLo = Math.floor(scrollEl.scrollTop) + 1;
+                var proxMid = Math.floor((novoLo + hi) / 2);
+                scrollEl.scrollTop = proxMid;
+                lo = novoLo;
+              } else if (cmpPrimeiro > 0) {
+                var novoHi = Math.max(0, Math.floor(scrollEl.scrollTop) - 1);
+                var proxMid2 = Math.floor((lo + novoHi) / 2);
+                scrollEl.scrollTop = proxMid2;
+                hi = novoHi;
+              } else {
+                limparListeners();
+                return;
+              }
+
+              pWin.requestAnimationFrame(function () {
+                pWin.setTimeout(function () {
+                  buscarPorBinaria(scrollEl, lo, hi, iter + 1);
+                }, 16);
+              });
+            }
+
+            function aguardarPopover() {
+              if (estadoBuscaSel.cancelado || estadoBuscaSel.token !== meuToken) {
+                limparListeners();
+                return;
+              }
+              var pop = obterPopoverSelectAtivo();
+              if (!pop) {
+                if (++tentativasEspera <= 18) {
+                  pWin.setTimeout(aguardarPopover, 25);
+                } else {
+                  limparListeners();
+                }
+                return;
+              }
+              var scrollEl = obterScrollElListbox(pop);
+              if (!scrollEl) {
+                if (++tentativasEspera <= 18) {
+                  pWin.setTimeout(aguardarPopover, 25);
+                } else {
+                  limparListeners();
+                }
+                return;
+              }
+              var optDireta = encontrarOpcaoAlvo(scrollEl, targetNorm);
+              if (optDireta) {
+                centralizarOpcaoNoContainer(scrollEl, optDireta);
+                executarConfirmacaoFinal(scrollEl);
+                return;
+              }
+              var maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+              if (maxScroll <= 0) {
+                limparListeners();
+                return;
+              }
+              buscarPorBinaria(scrollEl, 0, maxScroll, 0);
+            }
+
+            pWin.setTimeout(aguardarPopover, 25);
+          }
+
+          pDoc.addEventListener("pointerdown", function (ev) {
+            var tgt = ev && ev.target;
+            var sb = tgt && tgt.closest ? tgt.closest('div[data-testid="stSelectbox"]') : null;
+            if (!sb) return;
+            var valAtual = lerValorSelect(sb);
+            if (valAtual) {
+              iniciarCentralizacaoSelect(valAtual);
+            }
+          }, true);
+
+          pDoc.addEventListener("keydown", function (ev) {
+            if (!ev) return;
+            if (ev.key !== "Enter" && ev.key !== " " && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+            var tgt = ev.target;
+            var sb = tgt && tgt.closest ? tgt.closest('div[data-testid="stSelectbox"]') : null;
+            if (!sb) return;
+            var valAtual = lerValorSelect(sb);
+            if (valAtual) {
+              iniciarCentralizacaoSelect(valAtual);
+            }
+          }, true);
         }
 
         varrerTodosExpanders();
