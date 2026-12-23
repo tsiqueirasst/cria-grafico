@@ -2885,12 +2885,20 @@ def gerar_config_grafico_padrao(estudio: Dict[str, Any]) -> Dict[str, Any]:
     if ent_col not in keys_todas:
         ent_col = ""
     ent_val = str(sug.get("entidade_valor") or "")
+    ent_vals_sug = sug.get("entidade_valores")
+    if isinstance(ent_vals_sug, list):
+        ent_valores = [str(v).strip() for v in ent_vals_sug if str(v).strip()]
+    elif ent_val and ent_val != "(Todos)":
+        ent_valores = [ent_val]
+    else:
+        ent_valores = []
     return {
         "titulo_grafico": sug.get("titulo_grafico") or estudio.get("titulo") or "Visualização Analítica",
         "subtitulo_grafico": str(sug.get("subtitulo") or ""),
         "eixo_x": eixo_x,
         "entidade_coluna": ent_col,
         "entidade_valor": ent_val,
+        "entidade_valores": ent_valores,
         "series": series_validas,
         "escala": sug.get("escala") or "Bruto",
         "agregacao": sug.get("agregacao") or "Nenhum (bruto)",
@@ -4557,9 +4565,19 @@ def construir_figura_plotly(
 
     df_plot = df_base.copy()
     ent_col = cfg.get("entidade_coluna") or ""
-    ent_val = cfg.get("entidade_valor") or ""
-    if ent_col and ent_col in df_plot.columns and ent_val and ent_val != "(Todos)":
-        df_plot = df_plot[df_plot[ent_col].astype(str) == str(ent_val)]
+    ent_vals_cfg = cfg.get("entidade_valores")
+    if isinstance(ent_vals_cfg, list):
+        ent_vals: List[str] = []
+        for _ev in ent_vals_cfg:
+            _evs = str(_ev or "").strip()
+            if _evs and _evs != "(Todos)" and _evs not in ent_vals:
+                ent_vals.append(_evs)
+    else:
+        ent_val_leg = str(cfg.get("entidade_valor") or "").strip()
+        ent_vals = [ent_val_leg] if (ent_val_leg and ent_val_leg != "(Todos)") else []
+
+    if ent_col and ent_col in df_plot.columns and ent_vals:
+        df_plot = df_plot[df_plot[ent_col].astype(str).str.strip().isin(ent_vals)]
     if filtro_cats:
         df_plot = df_plot[df_plot[eixo_x].astype(str).isin([str(x) for x in filtro_cats])]
 
@@ -4569,9 +4587,7 @@ def construir_figura_plotly(
         fig_vazia.update_layout(template="plotly_dark", paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
         return fig_vazia, ["Nenhuma coluna Y válida selecionada."], False
 
-    df_plot = _agregar_dataframe(df_plot, eixo_x, cols_y, agregacao)
-    total_apos_agg = len(df_plot)
-
+    modo_multi_ent = bool(ent_col and ent_col in df_plot.columns and len(ent_vals) >= 2)
     ord_x = cfg.get("ordenacao_eixo_x") or "Ordem da tabela"
     series_com_ordem = [
         s for s in series
@@ -4596,30 +4612,129 @@ def construir_figura_plotly(
             key=lambda ser: ser.map(_norm_txt_filtro),
         )
 
-    if series_com_ordem:
-        s_ord = series_com_ordem[0]
-        col_sort = s_ord["coluna"]
-        asc_s = s_ord["ordem"] == "↑ Crescente"
-        df_plot = _ordenar_df_coluna(df_plot, col_sort, asc_s)
-    elif ord_x in ("↑ Crescente", "↓ Decrescente") and eixo_x in df_plot.columns:
-        asc_x = ord_x == "↑ Crescente"
-        df_plot = _ordenar_df_coluna(df_plot, eixo_x, asc_x)
-    elif ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
-        col_sort = cols_y[0]
-        df_plot = _ordenar_df_coluna(df_plot, col_sort, ord_graf == "Crescente (Menor → Maior)")
+    paleta_ents = [
+        "#38BDF8", "#4ADE80", "#F472B6", "#FBBF24",
+        "#A78BFA", "#FB7185", "#2DD4BF", "#FB923C",
+        "#60A5FA", "#C084FC", "#A3E635", "#E879F9",
+    ]
+    tracos_linhas_multi = ["solid", "dash", "dot", "dashdot"]
+    simbolos_multi = ["circle", "diamond", "square", "triangle-up", "cross", "star"]
+    dfs_por_ent: Dict[str, pd.DataFrame] = {}
+    dfs_por_ent_raw: Dict[str, pd.DataFrame] = {}
+    x_cats_unif: List[str] = []
+    qtd_regs_meta = 0
 
-    if top_n > 0 and len(df_plot) > top_n:
-        df_plot = df_plot.head(top_n)
+    if modo_multi_ent:
+        x_vistos: Dict[str, Any] = {}
+        for _en in ent_vals:
+            _dfe = df_plot[df_plot[ent_col].astype(str).str.strip() == _en].copy()
+            if _dfe.empty:
+                continue
+            _dfe = _agregar_dataframe(_dfe, eixo_x, cols_y, agregacao)
+            dfs_por_ent_raw[_en] = _dfe
+            for _xv in _dfe[eixo_x].tolist():
+                _xs = str(_xv)
+                if _xs not in x_vistos:
+                    x_vistos[_xs] = _xv
 
-    qtd_plotada = len(df_plot)
+        x_cats_unif = list(x_vistos.keys())
+        total_apos_agg = len(x_cats_unif)
 
-    x_vals = df_plot[eixo_x].astype(str) if df_plot[eixo_x].dtype == object else df_plot[eixo_x]
+        if series_com_ordem and dfs_por_ent_raw:
+            s_ord = series_com_ordem[0]
+            col_sort = s_ord["coluna"]
+            asc_s = s_ord["ordem"] == "↑ Crescente"
+            df_ord_aux = pd.concat(list(dfs_por_ent_raw.values()), ignore_index=True)
+            df_ord_aux["__x_str__"] = df_ord_aux[eixo_x].astype(str)
+            medias_ord = pd.to_numeric(df_ord_aux[col_sort], errors="coerce").groupby(df_ord_aux["__x_str__"]).mean()
+            x_cats_unif = sorted(
+                x_cats_unif,
+                key=lambda k: (pd.isna(medias_ord.get(k)), float(medias_ord.get(k)) if pd.notna(medias_ord.get(k)) else 0.0),
+                reverse=not asc_s,
+            )
+        elif ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y and dfs_por_ent_raw:
+            col_sort = cols_y[0]
+            asc_g = ord_graf == "Crescente (Menor → Maior)"
+            df_ord_aux = pd.concat(list(dfs_por_ent_raw.values()), ignore_index=True)
+            df_ord_aux["__x_str__"] = df_ord_aux[eixo_x].astype(str)
+            medias_ord = pd.to_numeric(df_ord_aux[col_sort], errors="coerce").groupby(df_ord_aux["__x_str__"]).mean()
+            x_cats_unif = sorted(
+                x_cats_unif,
+                key=lambda k: (pd.isna(medias_ord.get(k)), float(medias_ord.get(k)) if pd.notna(medias_ord.get(k)) else 0.0),
+                reverse=not asc_g,
+            )
+        elif x_cats_unif:
+            _x_nums = pd.to_numeric(pd.Series(x_cats_unif), errors="coerce")
+            eh_x_num = int(_x_nums.notna().sum()) >= max(2, int(len(x_cats_unif) * 0.8))
+            if ord_x in ("↑ Crescente", "↓ Decrescente"):
+                asc_x = ord_x == "↑ Crescente"
+                if eh_x_num:
+                    x_cats_unif = sorted(
+                        x_cats_unif,
+                        key=lambda k: (pd.isna(pd.to_numeric(k, errors="coerce")), float(pd.to_numeric(k, errors="coerce")) if pd.notna(pd.to_numeric(k, errors="coerce")) else 0.0),
+                        reverse=not asc_x,
+                    )
+                else:
+                    x_cats_unif = sorted(x_cats_unif, key=_norm_txt_filtro, reverse=not asc_x)
+            elif eh_x_num:
+                x_cats_unif = sorted(
+                    x_cats_unif,
+                    key=lambda k: (pd.isna(pd.to_numeric(k, errors="coerce")), float(pd.to_numeric(k, errors="coerce")) if pd.notna(pd.to_numeric(k, errors="coerce")) else 0.0),
+                )
+
+        if top_n > 0 and len(x_cats_unif) > top_n:
+            x_cats_unif = x_cats_unif[:top_n]
+        set_x_keep = set(x_cats_unif)
+
+        for _en, _dfe in dfs_por_ent_raw.items():
+            _dfe_f = _dfe[_dfe[eixo_x].astype(str).isin(set_x_keep)].copy()
+            if _dfe_f[eixo_x].astype(str).is_unique and x_cats_unif:
+                _dfe_f["__x_str__"] = _dfe_f[eixo_x].astype(str)
+                _dfe_f = _dfe_f.set_index("__x_str__").reindex(x_cats_unif).reset_index()
+                _dfe_f[eixo_x] = _dfe_f["__x_str__"]
+                _dfe_f = _dfe_f.drop(columns=["__x_str__"])
+                _dfe_f[ent_col] = _en
+            elif x_cats_unif:
+                _ord_map = {k: i for i, k in enumerate(x_cats_unif)}
+                _dfe_f["__x_ord__"] = _dfe_f[eixo_x].astype(str).map(_ord_map)
+                _dfe_f = _dfe_f.sort_values("__x_ord__", kind="mergesort").drop(columns=["__x_ord__"])
+            dfs_por_ent[_en] = _dfe_f
+            qtd_regs_meta += int(len(_dfe[_dfe[eixo_x].astype(str).isin(set_x_keep)]))
+
+        qtd_plotada = len(x_cats_unif)
+        x_vals = pd.Series(x_cats_unif)
+    else:
+        df_plot = _agregar_dataframe(df_plot, eixo_x, cols_y, agregacao)
+        total_apos_agg = len(df_plot)
+
+        if series_com_ordem:
+            s_ord = series_com_ordem[0]
+            col_sort = s_ord["coluna"]
+            asc_s = s_ord["ordem"] == "↑ Crescente"
+            df_plot = _ordenar_df_coluna(df_plot, col_sort, asc_s)
+        elif ord_x in ("↑ Crescente", "↓ Decrescente") and eixo_x in df_plot.columns:
+            asc_x = ord_x == "↑ Crescente"
+            df_plot = _ordenar_df_coluna(df_plot, eixo_x, asc_x)
+        elif ord_graf in ("Decrescente (Maior → Menor)", "Crescente (Menor → Maior)") and cols_y:
+            col_sort = cols_y[0]
+            df_plot = _ordenar_df_coluna(df_plot, col_sort, ord_graf == "Crescente (Menor → Maior)")
+
+        if top_n > 0 and len(df_plot) > top_n:
+            df_plot = df_plot.head(top_n)
+
+        qtd_plotada = len(df_plot)
+        qtd_regs_meta = qtd_plotada
+        x_vals = df_plot[eixo_x].astype(str) if df_plot[eixo_x].dtype == object else df_plot[eixo_x]
+
     tipos_series = [s.get("tipo", "Barras Verticais") for s in series]
     tipo_principal = tipos_series[0]
     tem_barra_horiz = any(t == "Barras Horizontais" for t in tipos_series)
     eh_cartesiano_pre = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
     if auto_dimensoes:
         altura, largura = calcular_dimensoes_ideais_grafico(qtd_plotada, tem_barra_horiz, eh_cartesiano_pre)
+
+    if modo_multi_ent and tipo_principal in ("Pizza", "Rosca", "Treemap", "Funil", "Heatmap"):
+        avisos.append("Para comparar vários países/entidades lado a lado com mais clareza, experimente usar **Linhas**, **Barras Verticais**, **Barras Horizontais** ou **Radar**.")
 
     if tipo_principal in ("Pizza", "Rosca"):
         s0 = series[0]
@@ -4653,23 +4768,46 @@ def construir_figura_plotly(
         fig = go.Figure(data=[go.Funnel(y=x_vals, x=y_vals, textinfo="value+percent initial")])
     elif tipo_principal == "Radar":
         fig = go.Figure()
-        for s in series:
-            col_y = s["coluna"]
-            if col_y not in df_plot.columns:
-                continue
-            y_trans, av = _transformar_escala_serie(df_plot[col_y], escala)
-            if av:
-                avisos.append(av)
-            lbl = (col_map.get(col_y) or {}).get("label", col_y)
-            fig.add_trace(
-                go.Scatterpolar(
-                    r=y_trans,
-                    theta=x_vals,
-                    fill="toself",
-                    name=lbl,
-                    line=dict(color=s.get("cor", "#38BDF8")),
+        if modo_multi_ent and dfs_por_ent:
+            for idx_ent, (ent_nome, df_ent) in enumerate(dfs_por_ent.items()):
+                cor_ent = paleta_ents[idx_ent % len(paleta_ents)]
+                x_ent = df_ent[eixo_x].astype(str)
+                for idx_s, s in enumerate(series):
+                    col_y = s["coluna"]
+                    if col_y not in df_ent.columns:
+                        continue
+                    y_trans, av = _transformar_escala_serie(df_ent[col_y], escala)
+                    if av and idx_ent == 0:
+                        avisos.append(av)
+                    lbl = (col_map.get(col_y) or {}).get("label", col_y)
+                    nome_r = ent_nome if len(series) == 1 else f"{ent_nome} — {lbl}"
+                    fig.add_trace(
+                        go.Scatterpolar(
+                            r=y_trans,
+                            theta=x_ent,
+                            fill="toself",
+                            name=nome_r,
+                            line=dict(color=cor_ent, dash=tracos_linhas_multi[idx_s % len(tracos_linhas_multi)]),
+                        )
+                    )
+        else:
+            for s in series:
+                col_y = s["coluna"]
+                if col_y not in df_plot.columns:
+                    continue
+                y_trans, av = _transformar_escala_serie(df_plot[col_y], escala)
+                if av:
+                    avisos.append(av)
+                lbl = (col_map.get(col_y) or {}).get("label", col_y)
+                fig.add_trace(
+                    go.Scatterpolar(
+                        r=y_trans,
+                        theta=x_vals,
+                        fill="toself",
+                        name=lbl,
+                        line=dict(color=s.get("cor", "#38BDF8")),
+                    )
                 )
-            )
         fig.update_layout(polar=dict(bgcolor="rgba(15, 23, 42, 0.45)"))
     elif tipo_principal == "Heatmap":
         z_cols = [s["coluna"] for s in series if s["coluna"] in df_plot.columns]
@@ -4693,35 +4831,68 @@ def construir_figura_plotly(
         )
     elif tipo_principal == "Boxplot":
         fig = go.Figure()
-        for s in series:
-            col_y = s["coluna"]
-            if col_y not in df_plot.columns:
-                continue
-            lbl = (col_map.get(col_y) or {}).get("label", col_y)
-            fig.add_trace(
-                go.Box(
-                    y=pd.to_numeric(df_plot[col_y], errors="coerce"),
-                    name=lbl,
-                    marker_color=s.get("cor", "#38BDF8"),
+        if modo_multi_ent and dfs_por_ent:
+            for idx_ent, (ent_nome, df_ent) in enumerate(dfs_por_ent.items()):
+                cor_ent = paleta_ents[idx_ent % len(paleta_ents)]
+                for s in series:
+                    col_y = s["coluna"]
+                    if col_y not in df_ent.columns:
+                        continue
+                    lbl = (col_map.get(col_y) or {}).get("label", col_y)
+                    fig.add_trace(
+                        go.Box(
+                            y=pd.to_numeric(df_ent[col_y], errors="coerce"),
+                            name=ent_nome if len(series) == 1 else f"{ent_nome} — {lbl}",
+                            marker_color=cor_ent,
+                        )
+                    )
+        else:
+            for s in series:
+                col_y = s["coluna"]
+                if col_y not in df_plot.columns:
+                    continue
+                lbl = (col_map.get(col_y) or {}).get("label", col_y)
+                fig.add_trace(
+                    go.Box(
+                        y=pd.to_numeric(df_plot[col_y], errors="coerce"),
+                        name=lbl,
+                        marker_color=s.get("cor", "#38BDF8"),
+                    )
                 )
-            )
     elif tipo_principal == "Histograma":
         fig = go.Figure()
-        for s in series:
-            col_y = s["coluna"]
-            if col_y not in df_plot.columns:
-                continue
-            lbl = (col_map.get(col_y) or {}).get("label", col_y)
-            fig.add_trace(
-                go.Histogram(
-                    x=pd.to_numeric(df_plot[col_y], errors="coerce"),
-                    name=lbl,
-                    marker_color=s.get("cor", "#38BDF8"),
-                    opacity=0.78,
+        if modo_multi_ent and dfs_por_ent:
+            for idx_ent, (ent_nome, df_ent) in enumerate(dfs_por_ent.items()):
+                cor_ent = paleta_ents[idx_ent % len(paleta_ents)]
+                for s in series:
+                    col_y = s["coluna"]
+                    if col_y not in df_ent.columns:
+                        continue
+                    lbl = (col_map.get(col_y) or {}).get("label", col_y)
+                    fig.add_trace(
+                        go.Histogram(
+                            x=pd.to_numeric(df_ent[col_y], errors="coerce"),
+                            name=ent_nome if len(series) == 1 else f"{ent_nome} — {lbl}",
+                            marker_color=cor_ent,
+                            opacity=0.62,
+                        )
+                    )
+        else:
+            for s in series:
+                col_y = s["coluna"]
+                if col_y not in df_plot.columns:
+                    continue
+                lbl = (col_map.get(col_y) or {}).get("label", col_y)
+                fig.add_trace(
+                    go.Histogram(
+                        x=pd.to_numeric(df_plot[col_y], errors="coerce"),
+                        name=lbl,
+                        marker_color=s.get("cor", "#38BDF8"),
+                        opacity=0.78,
+                    )
                 )
-            )
         fig.update_layout(barmode="overlay")
-    elif tipo_principal == "Barras Horizontais" and len(series) == 1:
+    elif tipo_principal == "Barras Horizontais" and len(series) == 1 and not modo_multi_ent:
         s0 = series[0]
         y_trans, av = _transformar_escala_serie(df_plot[s0["coluna"]], escala)
         if av:
@@ -4795,13 +4966,27 @@ def construir_figura_plotly(
         lbl_eixo_dir = ""
         tipo_eixo_dir = ""
 
+        avisos_vistos_esc = set()
+        itens_ent_plot = (
+            list(dfs_por_ent.items())
+            if (modo_multi_ent and dfs_por_ent)
+            else [("", df_plot)]
+        )
+        ordem_nao_barra = [
+            idx_nb for idx_nb, s_nb in enumerate(series)
+            if s_nb.get("tipo", "Barras Verticais") not in ("Barras Verticais", "Barras Horizontais")
+        ]
+
         for idx, s in enumerate(series):
             col_y = s.get("coluna")
             if col_y not in df_plot.columns:
                 continue
             tipo_s = s.get("tipo", "Barras Verticais")
-            cor_s = s.get("cor") or "#38BDF8"
+            cor_s_base = s.get("cor") or "#38BDF8"
             lbl = (col_map.get(col_y) or {}).get("label", col_y)
+            pos_nb = ordem_nao_barra.index(idx) if idx in ordem_nao_barra else 0
+            dash_s_multi = tracos_linhas_multi[pos_nb % len(tracos_linhas_multi)]
+            symb_s_multi = simbolos_multi[pos_nb % len(simbolos_multi)]
 
             eixo_sec = False
             if usa_eixo_duplo:
@@ -4812,194 +4997,227 @@ def construir_figura_plotly(
                     if "Esquerdo" not in eixos_escolhidos and idx == 0:
                         eixo_sec = False
 
-            y_trans, av = _transformar_escala_serie(df_plot[col_y], escala)
-            if av:
-                avisos.append(f"{lbl}: {av}")
-
-            if not usa_eixo_duplo:
-                max_abs = pd.to_numeric(y_trans, errors="coerce").abs().max()
-                if pd.notna(max_abs) and max_abs > 0:
-                    ranges_unico.append(float(max_abs))
-
             if not eixo_sec:
                 if not cor_eixo_esq:
-                    cor_eixo_esq = cor_s
+                    cor_eixo_esq = cor_s_base
                     lbl_eixo_esq = lbl
                     tipo_eixo_esq = (col_map.get(col_y) or {}).get("type", "")
             else:
                 if not cor_eixo_dir:
-                    cor_eixo_dir = cor_s
+                    cor_eixo_dir = cor_s_base
                     lbl_eixo_dir = lbl
                     tipo_eixo_dir = (col_map.get(col_y) or {}).get("type", "")
 
             meta_s = col_map.get(col_y)
             var_yoy_ativo = bool(s.get("mostrar_var_yoy"))
-            var_hover_s: Optional[List[str]] = None
-            tfont_var: Optional[Dict[str, Any]] = None
-            if var_yoy_ativo:
-                var_plain_s, var_hover_s, var_cores_s = _calcular_variacao_yoy(df_plot, col_y, eixo_x)
-                if mostrar_rotulos:
-                    vals_fmt_s = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "").tolist()
-                    txt_lbl: Any = [
-                        (f"{vf}<br>{vp}" if (vf and vp) else (vf or vp))
-                        for vf, vp in zip(vals_fmt_s, var_plain_s)
-                    ]
+
+            for idx_ent, (ent_nome, df_ent_cur) in enumerate(itens_ent_plot):
+                if col_y not in df_ent_cur.columns:
+                    continue
+                if modo_multi_ent:
+                    cor_s = paleta_ents[idx_ent % len(paleta_ents)]
+                    nome_trace = ent_nome if len(series) == 1 else f"{ent_nome} — {lbl}"
+                    x_cur = df_ent_cur[eixo_x].astype(str)
                 else:
-                    txt_lbl = var_plain_s
-                    tfont_var = dict(color=var_cores_s, size=10)
-            elif mostrar_rotulos:
-                txt_lbl = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "")
-            else:
-                txt_lbl = None
+                    cor_s = cor_s_base
+                    nome_trace = lbl
+                    x_cur = x_vals
 
-            exibir_texto_s = bool(mostrar_rotulos or var_yoy_ativo)
-            extra_txt_kw: Dict[str, Any] = {}
-            if tfont_var and not usar_webgl:
-                extra_txt_kw["textfont"] = tfont_var
-            if var_hover_s is not None:
-                extra_txt_kw["customdata"] = var_hover_s
-            suf_ht = "%{customdata}" if var_hover_s is not None else ""
+                y_trans, av = _transformar_escala_serie(df_ent_cur[col_y], escala)
+                if av and (lbl, av) not in avisos_vistos_esc:
+                    avisos.append(f"{lbl}: {av}")
+                    avisos_vistos_esc.add((lbl, av))
 
-            cores_barras = (
-                [("#22C55E" if (pd.notna(v) and float(v) >= 0) else "#EF4444") for v in y_trans]
-                if s.get("colorir_por_sinal")
-                else cor_s
-            )
+                if not usa_eixo_duplo:
+                    max_abs = pd.to_numeric(y_trans, errors="coerce").abs().max()
+                    if pd.notna(max_abs) and max_abs > 0:
+                        ranges_unico.append(float(max_abs))
 
-            if tipo_s == "Barras Horizontais":
-                bar_pos_h = ("outside" if (var_yoy_ativo and not mostrar_rotulos) else "auto") if exibir_texto_s else None
-                fig.add_trace(
-                    go.Bar(
-                        y=x_vals,
-                        x=y_trans,
-                        orientation="h",
-                        name=lbl,
-                        marker=dict(color=cores_barras, opacity=(0.82 if tem_linha_ou_disp else 1.0)),
-                        zorder=1,
-                        text=txt_lbl,
-                        textposition=bar_pos_h,
-                        cliponaxis=False if (var_yoy_ativo and not mostrar_rotulos) else True,
-                        hovertemplate=f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>",
-                        **extra_txt_kw,
-                    ),
-                    secondary_y=eixo_sec,
-                )
-            elif tipo_s == "Barras Verticais":
-                bar_pos_v = ("outside" if (var_yoy_ativo and not mostrar_rotulos) else "auto") if exibir_texto_s else None
-                fig.add_trace(
-                    go.Bar(
-                        x=x_vals,
-                        y=y_trans,
-                        name=lbl,
-                        marker=dict(color=cores_barras, opacity=(0.82 if tem_linha_ou_disp else 1.0)),
-                        zorder=1,
-                        text=txt_lbl,
-                        textposition=bar_pos_v,
-                        cliponaxis=False if (var_yoy_ativo and not mostrar_rotulos) else True,
-                        hovertemplate=f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>",
-                        **extra_txt_kw,
-                    ),
-                    secondary_y=eixo_sec,
-                )
-            elif tipo_s == "Área":
-                px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
-                ht_v = (
-                    f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
-                    if tem_barra_horiz
-                    else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
-                )
-                fig.add_trace(
-                    go.Scatter(
-                        x=px_v,
-                        y=py_v,
-                        name=lbl,
-                        mode="lines+text" if exibir_texto_s else "lines",
-                        fill="tozerox" if tem_barra_horiz else "tozeroy",
-                        line=dict(color=cor_s, width=2.4),
-                        zorder=2,
-                        text=txt_lbl,
-                        textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
-                        connectgaps=conectar_lacunas,
-                        hovertemplate=ht_v,
-                        **({k: v for k, v in extra_txt_kw.items() if k != "textfont" or not usar_webgl}),
-                    ),
-                    secondary_y=eixo_sec,
-                )
-            elif tipo_s in ("Dispersão", "Bolhas"):
-                scatter_cls = go.Scattergl if usar_webgl else go.Scatter
-                tamanhos = 10
-                if tipo_s == "Bolhas":
-                    v_abs = pd.to_numeric(y_trans, errors="coerce").abs().fillna(1)
-                    vmax_b = v_abs.max()
-                    tamanhos = ((v_abs / vmax_b) * 32 + 8).tolist() if vmax_b > 0 else 14
-                px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
-                ht_v = (
-                    f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
-                    if tem_barra_horiz
-                    else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
-                )
-                extra_z = {"zorder": 10} if not usar_webgl else {}
-                fig.add_trace(
-                    scatter_cls(
-                        x=px_v,
-                        y=py_v,
-                        name=lbl,
-                        mode="markers+text" if (exibir_texto_s and not usar_webgl) else "markers",
-                        marker=dict(color=cor_s, size=tamanhos, opacity=0.88),
-                        text=txt_lbl if not usar_webgl else None,
-                        textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
-                        hovertemplate=ht_v,
-                        **extra_z,
-                        **extra_txt_kw,
-                    ),
-                    secondary_y=eixo_sec,
-                )
-            else:
-                scatter_cls = go.Scattergl if usar_webgl else go.Scatter
-                px_v, py_v = (y_trans, x_vals) if tem_barra_horiz else (x_vals, y_trans)
-                ht_v = (
-                    f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
-                    if tem_barra_horiz
-                    else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
-                )
-                extra_z = {"zorder": 10} if not usar_webgl else {}
-                fig.add_trace(
-                    scatter_cls(
-                        x=px_v,
-                        y=py_v,
-                        name=lbl,
-                        mode="lines+markers+text" if (exibir_texto_s and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
-                        line=dict(color=cor_s, width=(3.0 if tem_barras_mix else 2.6)),
-                        marker=dict(size=(7 if tem_barras_mix else 6)),
-                        text=txt_lbl if not usar_webgl else None,
-                        textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
-                        connectgaps=conectar_lacunas,
-                        hovertemplate=ht_v,
-                        **extra_z,
-                        **extra_txt_kw,
-                    ),
-                    secondary_y=eixo_sec,
-                )
-
-            if mostrar_media and idx == 0:
-                media_v = pd.to_numeric(y_trans, errors="coerce").mean()
-                if pd.notna(media_v):
-                    if tem_barra_horiz:
-                        fig.add_vline(
-                            x=float(media_v),
-                            line_dash="dot",
-                            line_color="#FBBF24",
-                            annotation_text=f"Média: {media_v:.2f}",
-                            annotation_position="top right",
-                        )
+                var_hover_s: Optional[List[str]] = None
+                tfont_var: Optional[Dict[str, Any]] = None
+                if var_yoy_ativo:
+                    var_plain_s, var_hover_s, var_cores_s = _calcular_variacao_yoy(df_ent_cur, col_y, eixo_x)
+                    if mostrar_rotulos:
+                        vals_fmt_s = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "").tolist()
+                        txt_lbl: Any = [
+                            (f"{vf}<br>{vp}" if (vf and vp) else (vf or vp))
+                            for vf, vp in zip(vals_fmt_s, var_plain_s)
+                        ]
                     else:
-                        fig.add_hline(
-                            y=float(media_v),
-                            line_dash="dot",
-                            line_color="#FBBF24",
-                            annotation_text=f"Média: {media_v:.2f}",
-                            annotation_position="top left",
-                        )
+                        txt_lbl = var_plain_s
+                        tfont_var = dict(color=var_cores_s, size=9 if modo_multi_ent else 10)
+                elif mostrar_rotulos:
+                    txt_lbl = y_trans.apply(lambda v: formatar_valor_kpi(v, meta_s) if pd.notna(v) else "")
+                else:
+                    txt_lbl = None
+
+                exibir_texto_s = bool(mostrar_rotulos or var_yoy_ativo)
+                extra_txt_kw: Dict[str, Any] = {}
+                if tfont_var and not usar_webgl:
+                    extra_txt_kw["textfont"] = tfont_var
+                if var_hover_s is not None:
+                    extra_txt_kw["customdata"] = var_hover_s
+                suf_ht = "%{customdata}" if var_hover_s is not None else ""
+
+                cores_barras = (
+                    [("#22C55E" if (pd.notna(v) and float(v) >= 0) else "#EF4444") for v in y_trans]
+                    if (s.get("colorir_por_sinal") and not modo_multi_ent)
+                    else cor_s
+                )
+                opacidade_barra = (0.76 if tem_linha_ou_disp else 0.90) if modo_multi_ent else (0.82 if tem_linha_ou_disp else 1.0)
+
+                if tipo_s == "Barras Horizontais":
+                    bar_pos_h = ("outside" if (var_yoy_ativo and not mostrar_rotulos) else "auto") if exibir_texto_s else None
+                    fig.add_trace(
+                        go.Bar(
+                            y=x_cur,
+                            x=y_trans,
+                            orientation="h",
+                            name=nome_trace,
+                            marker=dict(color=cores_barras, opacity=opacidade_barra),
+                            zorder=1,
+                            text=txt_lbl,
+                            textposition=bar_pos_h,
+                            cliponaxis=False if (var_yoy_ativo and not mostrar_rotulos) else True,
+                            hovertemplate=f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>",
+                            **extra_txt_kw,
+                        ),
+                        secondary_y=eixo_sec,
+                    )
+                elif tipo_s == "Barras Verticais":
+                    bar_pos_v = ("outside" if (var_yoy_ativo and not mostrar_rotulos) else "auto") if exibir_texto_s else None
+                    fig.add_trace(
+                        go.Bar(
+                            x=x_cur,
+                            y=y_trans,
+                            name=nome_trace,
+                            marker=dict(color=cores_barras, opacity=opacidade_barra),
+                            zorder=1,
+                            text=txt_lbl,
+                            textposition=bar_pos_v,
+                            cliponaxis=False if (var_yoy_ativo and not mostrar_rotulos) else True,
+                            hovertemplate=f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>",
+                            **extra_txt_kw,
+                        ),
+                        secondary_y=eixo_sec,
+                    )
+                elif tipo_s == "Área":
+                    px_v, py_v = (y_trans, x_cur) if tem_barra_horiz else (x_cur, y_trans)
+                    ht_v = (
+                        f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
+                        if tem_barra_horiz
+                        else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
+                    )
+                    line_area = dict(color=cor_s, width=2.4, dash=dash_s_multi) if modo_multi_ent else dict(color=cor_s, width=2.4)
+                    fig.add_trace(
+                        go.Scatter(
+                            x=px_v,
+                            y=py_v,
+                            name=nome_trace,
+                            mode="lines+text" if exibir_texto_s else "lines",
+                            fill="tozerox" if tem_barra_horiz else "tozeroy",
+                            line=line_area,
+                            zorder=2,
+                            text=txt_lbl,
+                            textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
+                            connectgaps=conectar_lacunas,
+                            hovertemplate=ht_v,
+                            **({k: v for k, v in extra_txt_kw.items() if k != "textfont" or not usar_webgl}),
+                        ),
+                        secondary_y=eixo_sec,
+                    )
+                elif tipo_s in ("Dispersão", "Bolhas"):
+                    scatter_cls = go.Scattergl if usar_webgl else go.Scatter
+                    tamanhos = 10
+                    if tipo_s == "Bolhas":
+                        v_abs = pd.to_numeric(y_trans, errors="coerce").abs().fillna(1)
+                        vmax_b = v_abs.max()
+                        tamanhos = ((v_abs / vmax_b) * 32 + 8).tolist() if vmax_b > 0 else 14
+                    px_v, py_v = (y_trans, x_cur) if tem_barra_horiz else (x_cur, y_trans)
+                    ht_v = (
+                        f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
+                        if tem_barra_horiz
+                        else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
+                    )
+                    extra_z = {"zorder": 10} if not usar_webgl else {}
+                    marker_disp = (
+                        dict(color=cor_s, size=tamanhos, opacity=0.88, symbol=symb_s_multi)
+                        if modo_multi_ent
+                        else dict(color=cor_s, size=tamanhos, opacity=0.88)
+                    )
+                    fig.add_trace(
+                        scatter_cls(
+                            x=px_v,
+                            y=py_v,
+                            name=nome_trace,
+                            mode="markers+text" if (exibir_texto_s and not usar_webgl) else "markers",
+                            marker=marker_disp,
+                            text=txt_lbl if not usar_webgl else None,
+                            textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
+                            hovertemplate=ht_v,
+                            **extra_z,
+                            **extra_txt_kw,
+                        ),
+                        secondary_y=eixo_sec,
+                    )
+                else:
+                    scatter_cls = go.Scattergl if usar_webgl else go.Scatter
+                    px_v, py_v = (y_trans, x_cur) if tem_barra_horiz else (x_cur, y_trans)
+                    ht_v = (
+                        f"<b>%{{y}}</b><br>%{{fullData.name}}: <b>%{{x}}</b>{suf_ht}<extra></extra>"
+                        if tem_barra_horiz
+                        else f"<b>%{{x}}</b><br>%{{fullData.name}}: <b>%{{y}}</b>{suf_ht}<extra></extra>"
+                    )
+                    extra_z = {"zorder": 10} if not usar_webgl else {}
+                    line_ln = (
+                        dict(color=cor_s, width=(2.8 if tem_barras_mix else 2.5), dash=dash_s_multi)
+                        if modo_multi_ent
+                        else dict(color=cor_s, width=(3.0 if tem_barras_mix else 2.6))
+                    )
+                    marker_ln = (
+                        dict(size=(7 if tem_barras_mix else 6), symbol=symb_s_multi, line=dict(color="#0B1120", width=1.0))
+                        if modo_multi_ent
+                        else dict(size=(7 if tem_barras_mix else 6))
+                    )
+                    fig.add_trace(
+                        scatter_cls(
+                            x=px_v,
+                            y=py_v,
+                            name=nome_trace,
+                            mode="lines+markers+text" if (exibir_texto_s and not usar_webgl) else ("lines" if usar_webgl else "lines+markers"),
+                            line=line_ln,
+                            marker=marker_ln,
+                            text=txt_lbl if not usar_webgl else None,
+                            textposition="middle right" if (exibir_texto_s and tem_barra_horiz) else ("top center" if exibir_texto_s else None),
+                            connectgaps=conectar_lacunas,
+                            hovertemplate=ht_v,
+                            **extra_z,
+                            **extra_txt_kw,
+                        ),
+                        secondary_y=eixo_sec,
+                    )
+
+                if mostrar_media and idx == 0 and (not modo_multi_ent or len(itens_ent_plot) <= 3):
+                    media_v = pd.to_numeric(y_trans, errors="coerce").mean()
+                    if pd.notna(media_v):
+                        lbl_med = f"Média ({ent_nome}): {media_v:.2f}" if modo_multi_ent else f"Média: {media_v:.2f}"
+                        cor_med = cor_s if modo_multi_ent else "#FBBF24"
+                        if tem_barra_horiz:
+                            fig.add_vline(
+                                x=float(media_v),
+                                line_dash="dot",
+                                line_color=cor_med,
+                                annotation_text=lbl_med,
+                                annotation_position="top right",
+                            )
+                        else:
+                            fig.add_hline(
+                                y=float(media_v),
+                                line_dash="dot",
+                                line_color=cor_med,
+                                annotation_text=lbl_med,
+                                annotation_position="top left",
+                            )
 
         if tem_barra_horiz:
             fig.update_yaxes(autorange="reversed")
@@ -5016,9 +5234,9 @@ def construir_figura_plotly(
         if range_slider and not tem_barra_horiz:
             fig.update_xaxes(rangeslider_visible=True)
 
-    # Hover exato no item sob o mouse para barras horizontais, gráficos de 1 série ou especiais;
-    # x unified apenas quando há múltiplas séries verticais/linhas compartilhando o mesmo eixo X.
-    if tem_barra_horiz or len(series) <= 1 or tipo_principal in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap", "Funil", "Boxplot", "Histograma", "Dispersão", "Bolhas"):
+    # Hover exato no item sob o mouse para barras horizontais, gráficos de 1 série (entidade única) ou especiais;
+    # x unified quando há múltiplas séries ou múltiplas entidades verticais/linhas compartilhando o mesmo eixo X.
+    if tem_barra_horiz or (len(series) <= 1 and not modo_multi_ent) or tipo_principal in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap", "Funil", "Boxplot", "Histograma", "Dispersão", "Bolhas"):
         hover_mode = "closest"
     else:
         hover_mode = "x unified"
@@ -5029,16 +5247,27 @@ def construir_figura_plotly(
     side_y = "right" if pos_eixo_y == "Direito" else "left"
 
     titulo_base = str(cfg.get("titulo_grafico") or estudio.get("titulo") or "").strip()
-    ent_col_t = cfg.get("entidade_coluna") or ""
-    ent_val_t = cfg.get("entidade_valor") or ""
-    if ent_col_t and ent_val_t and ent_val_t != "(Todos)" and ent_val_t.lower() not in titulo_base.lower():
-        titulo_base = f"{ent_val_t}: {titulo_base}" if titulo_base else ent_val_t
+    if modo_multi_ent and dfs_por_ent:
+        ents_tit = list(dfs_por_ent.keys())
+        if len(ents_tit) <= 4:
+            pref_ent = ", ".join(ents_tit[:-1]) + f" e {ents_tit[-1]}"
+        else:
+            pref_ent = f"{', '.join(ents_tit[:3])} (+{len(ents_tit) - 3})"
+        if pref_ent.lower() not in titulo_base.lower():
+            titulo_base = f"{pref_ent}: {titulo_base}" if titulo_base else pref_ent
+    elif ent_col and len(ent_vals) == 1:
+        ent_val_t = ent_vals[0]
+        if ent_val_t.lower() not in titulo_base.lower():
+            titulo_base = f"{ent_val_t}: {titulo_base}" if titulo_base else ent_val_t
     subtitulo_cfg = str(cfg.get("subtitulo_grafico") or "").strip()
-    sub_reg = (
-        f"{qtd_plotada} de {total_apos_agg} registros"
-        if qtd_plotada != total_apos_agg
-        else f"{qtd_plotada} registros"
-    )
+    if modo_multi_ent and dfs_por_ent:
+        sub_reg = f"{len(dfs_por_ent)} comparados · {qtd_plotada} períodos ({qtd_regs_meta} registros)"
+    else:
+        sub_reg = (
+            f"{qtd_plotada} de {total_apos_agg} registros"
+            if qtd_plotada != total_apos_agg
+            else f"{qtd_plotada} registros"
+        )
     fontes_series_graf: List[str] = []
     for s_f in series:
         meta_sf = col_map.get(s_f.get("coluna") or "") or {}
@@ -5095,14 +5324,18 @@ def construir_figura_plotly(
         altura_final = altura + extra_rodape_px
     else:
         qtd_series_leg = max(1, len(fig.data))
-        linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
+        if modo_multi_ent and qtd_series_leg > 4:
+            linhas_leg_est = min(7, math.ceil(qtd_series_leg / 3))
+        else:
+            linhas_leg_est = 1 if qtd_series_leg <= 1 else (2 if qtd_series_leg <= 4 else 3)
         pad_legenda = 26 + linhas_leg_est * 24
+        leg_font_kw = dict(font=dict(size=10.5)) if (modo_multi_ent and qtd_series_leg > 6) else {}
         if side_x == "top":
-            legend_cfg = dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0)
+            legend_cfg = dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0, **leg_font_kw)
             margem_topo = 155 if (exibir_todos_x_final and not tem_barra_horiz) else 108
             margem_baixo = 58 + linhas_leg_est * 22 + extra_rodape_px
         else:
-            legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
+            legend_cfg = dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0, **leg_font_kw)
             margem_topo = 78 + pad_legenda
             if tem_barra_horiz:
                 margem_baixo = 68 + extra_rodape_px
@@ -5132,11 +5365,12 @@ def construir_figura_plotly(
                 autorange=("reversed" if side_y == "right" else True),
             )
             if "cor_eixo_esq" in locals() and cor_eixo_esq:
+                cor_eixo_x_draw = "#E2E8F0" if modo_multi_ent else cor_eixo_esq
                 xk_args.update(
                     title_text=lbl_eixo_esq,
-                    title_font=dict(color=cor_eixo_esq, size=12),
-                    tickfont=dict(color=cor_eixo_esq),
-                    linecolor=cor_eixo_esq,
+                    title_font=dict(color=cor_eixo_x_draw, size=12),
+                    tickfont=dict(color=cor_eixo_x_draw),
+                    linecolor=cor_eixo_x_draw,
                     showline=True,
                 )
             fig.update_xaxes(**xk_args)
@@ -5175,11 +5409,12 @@ def construir_figura_plotly(
                 if suf_y1:
                     y1_kw["ticksuffix"] = suf_y1
                 if "cor_eixo_esq" in locals() and cor_eixo_esq:
+                    cor_y1_draw = "#E2E8F0" if modo_multi_ent else cor_eixo_esq
                     y1_kw.update(
                         title_text=lbl_eixo_esq,
-                        title_font=dict(color=cor_eixo_esq, size=12),
-                        tickfont=dict(color=cor_eixo_esq),
-                        linecolor=cor_eixo_esq,
+                        title_font=dict(color=cor_y1_draw, size=12),
+                        tickfont=dict(color=cor_y1_draw),
+                        linecolor=cor_y1_draw,
                         showline=True,
                     )
                 fig.update_yaxes(secondary_y=False, **y1_kw)
@@ -5188,11 +5423,12 @@ def construir_figura_plotly(
                 if suf_y2:
                     y2_kw["ticksuffix"] = suf_y2
                 if "cor_eixo_dir" in locals() and cor_eixo_dir:
+                    cor_y2_draw = "#CBD5E1" if modo_multi_ent else cor_eixo_dir
                     y2_kw.update(
                         title_text=lbl_eixo_dir,
-                        title_font=dict(color=cor_eixo_dir, size=12),
-                        tickfont=dict(color=cor_eixo_dir),
-                        linecolor=cor_eixo_dir,
+                        title_font=dict(color=cor_y2_draw, size=12),
+                        tickfont=dict(color=cor_y2_draw),
+                        linecolor=cor_y2_draw,
                         showline=True,
                     )
                 fig.update_yaxes(secondary_y=True, **y2_kw)
@@ -5211,11 +5447,12 @@ def construir_figura_plotly(
                 if suf_y1:
                     y1_kw["ticksuffix"] = suf_y1
                 if "cor_eixo_esq" in locals() and cor_eixo_esq:
+                    cor_y1_draw = "#E2E8F0" if modo_multi_ent else cor_eixo_esq
                     y1_kw.update(
                         title_text=lbl_eixo_esq,
-                        title_font=dict(color=cor_eixo_esq, size=12),
-                        tickfont=dict(color=cor_eixo_esq),
-                        linecolor=cor_eixo_esq,
+                        title_font=dict(color=cor_y1_draw, size=12),
+                        tickfont=dict(color=cor_y1_draw),
+                        linecolor=cor_y1_draw,
                         showline=True,
                     )
                 fig.update_yaxes(**y1_kw)
@@ -5247,11 +5484,18 @@ def construir_figura_plotly(
         hovermode=hover_mode,
         transition_duration=0,
     )
+    if modo_multi_ent and tipo_principal != "Histograma" and any(t in ("Barras Verticais", "Barras Horizontais") for t in tipos_series):
+        layout_kwargs["barmode"] = "group"
+        layout_kwargs["bargap"] = 0.18
+        layout_kwargs["bargroupgap"] = 0.08
     if largura > 0:
         layout_kwargs["width"] = largura
         layout_kwargs["autosize"] = False
+    meta_fig: Dict[str, Any] = {"cg_qtd_regs_plotados": int(qtd_regs_meta)}
     if fonte_rodape_txt:
-        layout_kwargs["meta"] = {"cg_fonte_rodape": fonte_rodape_txt, "cg_extra_rodape_px": extra_rodape_px}
+        meta_fig["cg_fonte_rodape"] = fonte_rodape_txt
+        meta_fig["cg_extra_rodape_px"] = extra_rodape_px
+    layout_kwargs["meta"] = meta_fig
 
     fig.update_layout(**layout_kwargs)
     if fonte_rodape_linhas:
@@ -6885,30 +7129,48 @@ def renderizar_estudio_grafico() -> None:
                     ).lower()
                     return (sem_acento, s_limpo.lower())
 
-                op_ents = ["(Todos)"] + sorted(
+                op_ents = sorted(
                     {str(v).strip() for v in df_fonte[ent_col_at].dropna().tolist() if str(v).strip()},
                     key=_chave_alfa_ent,
                 )
-                ent_val_at = cfg.get("entidade_valor") or "(Todos)"
-                if ent_val_at not in op_ents:
-                    ent_val_at = "Brasil" if "Brasil" in op_ents else (op_ents[1] if len(op_ents) > 1 else "(Todos)")
-                ent_sel_top = st.selectbox(
-                    f"🌍 Selecionar {col_map.get(ent_col_at, {}).get('label', ent_col_at)} para visualizar a série no gráfico",
+                ent_vals_raw = cfg.get("entidade_valores")
+                if isinstance(ent_vals_raw, list):
+                    ent_vals_default = [str(v).strip() for v in ent_vals_raw if str(v).strip() in op_ents]
+                else:
+                    ent_val_at = str(cfg.get("entidade_valor") or "").strip()
+                    if ent_val_at and ent_val_at != "(Todos)" and ent_val_at in op_ents:
+                        ent_vals_default = [ent_val_at]
+                    elif ent_val_at == "" and "entidade_valores" not in cfg:
+                        padrao_ini = "Brasil" if "Brasil" in op_ents else (op_ents[0] if op_ents else "")
+                        ent_vals_default = [padrao_ini] if padrao_ini else []
+                    else:
+                        ent_vals_default = []
+                lbl_ent_ui = col_map.get(ent_col_at, {}).get("label", ent_col_at)
+                ents_sel_top = st.multiselect(
+                    f"🌍 Selecionar {lbl_ent_ui} no gráfico (escolha 1 ou mais para comparar)",
                     options=op_ents,
-                    index=op_ents.index(ent_val_at) if ent_val_at in op_ents else 0,
-                    key=f"graf_ent_val_top_{gseq}",
+                    default=ent_vals_default,
+                    placeholder="Todos (sem filtro) — ou escolha países para comparar...",
+                    key=f"graf_ent_vals_top_{gseq}",
                 )
                 cfg["entidade_coluna"] = ent_col_at
-                cfg["entidade_valor"] = "" if ent_sel_top == "(Todos)" else ent_sel_top
+                cfg["entidade_valores"] = list(ents_sel_top)
+                cfg["entidade_valor"] = ents_sel_top[0] if len(ents_sel_top) == 1 else ""
+                if len(ents_sel_top) >= 2:
+                    st.caption(f"🔀 **Modo comparação ativo:** {len(ents_sel_top)} itens selecionados em **{lbl_ent_ui}**. Clique na legenda acima do gráfico para ligar/desligar indicadores.")
 
         def _renderizar_area_grafico() -> None:
             fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
-            qtd_pts = len(fig.data[0].x) if (fig.data and hasattr(fig.data[0], "x") and fig.data[0].x is not None) else (len(fig.data[0].y) if (fig.data and hasattr(fig.data[0], "y") and fig.data[0].y is not None) else len(df_fonte))
-            try:
-                if fig.data and hasattr(fig.data[0], "labels") and fig.data[0].labels is not None:
-                    qtd_pts = len(fig.data[0].labels)
-            except Exception:
-                pass
+            fig_meta_top = fig.layout.meta if isinstance(fig.layout.meta, dict) else {}
+            if fig_meta_top.get("cg_qtd_regs_plotados") is not None:
+                qtd_pts = int(fig_meta_top["cg_qtd_regs_plotados"])
+            else:
+                qtd_pts = len(fig.data[0].x) if (fig.data and hasattr(fig.data[0], "x") and fig.data[0].x is not None) else (len(fig.data[0].y) if (fig.data and hasattr(fig.data[0], "y") and fig.data[0].y is not None) else len(df_fonte))
+                try:
+                    if fig.data and hasattr(fig.data[0], "labels") and fig.data[0].labels is not None:
+                        qtd_pts = len(fig.data[0].labels)
+                except Exception:
+                    pass
 
             st.caption(f"📊 **Registros no gráfico:** {qtd_pts} de {len(est.get('dados') or [])} registros totais da tabela")
             tem_bh_ui = any(s.get("tipo") == "Barras Horizontais" for s in (cfg.get("series") or []))
