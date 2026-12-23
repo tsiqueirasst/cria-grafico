@@ -4576,10 +4576,47 @@ def construir_figura_plotly(
         ent_val_leg = str(cfg.get("entidade_valor") or "").strip()
         ent_vals = [ent_val_leg] if (ent_val_leg and ent_val_leg != "(Todos)") else []
 
+    ent_mostrar_todos = bool(cfg.get("entidade_mostrar_todos", False))
+    if ent_col and ent_col in df_plot.columns and not ent_vals and not ent_mostrar_todos:
+        fig_pausa = go.Figure()
+        fig_pausa.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            height=220,
+            meta={"cg_qtd_regs_plotados": 0},
+        )
+        return fig_pausa, [], False
+
     if ent_col and ent_col in df_plot.columns and ent_vals:
         df_plot = df_plot[df_plot[ent_col].astype(str).str.strip().isin(ent_vals)]
     if filtro_cats:
         df_plot = df_plot[df_plot[eixo_x].astype(str).isin([str(x) for x in filtro_cats])]
+
+    if (
+        not ent_vals
+        and agregacao == "Nenhum (bruto)"
+        and len(df_plot) > 1500
+        and eixo_x in df_plot.columns
+        and df_plot[eixo_x].nunique() < len(df_plot) * 0.5
+    ):
+        fig_guard = go.Figure()
+        fig_guard.update_layout(
+            template="plotly_dark",
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            height=260,
+            meta={"cg_qtd_regs_plotados": 0},
+        )
+        return (
+            fig_guard,
+            [
+                f"Existem **{len(df_plot)} registros brutos** sem filtro de país/entidade. "
+                "Para evitar travar o navegador, selecione **1 ou mais itens** acima ou escolha um agrupamento "
+                "(ex.: **Média** ou **Soma**) em **Eixo X → Agrupar Eixo X por**."
+            ],
+            False,
+        )
 
     cols_y = [s["coluna"] for s in series if s.get("coluna") in df_plot.columns]
     if not cols_y:
@@ -5234,9 +5271,16 @@ def construir_figura_plotly(
         if range_slider and not tem_barra_horiz:
             fig.update_xaxes(rangeslider_visible=True)
 
-    # Hover exato no item sob o mouse para barras horizontais, gráficos de 1 série (entidade única) ou especiais;
-    # x unified quando há múltiplas séries ou múltiplas entidades verticais/linhas compartilhando o mesmo eixo X.
-    if tem_barra_horiz or (len(series) <= 1 and not modo_multi_ent) or tipo_principal in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap", "Funil", "Boxplot", "Histograma", "Dispersão", "Bolhas"):
+    # Hover exato no item sob o mouse para barras horizontais, gráficos de 1 série (entidade única), especiais ou muitos pontos;
+    # x unified quando há múltiplas séries ou múltiplas entidades verticais/linhas compartilhando o mesmo eixo X em volume leve.
+    total_pts_hover = qtd_plotada * max(1, len(fig.data))
+    if (
+        tem_barra_horiz
+        or (len(series) <= 1 and not modo_multi_ent)
+        or qtd_plotada > 400
+        or total_pts_hover > 2500
+        or tipo_principal in ("Pizza", "Rosca", "Treemap", "Radar", "Heatmap", "Funil", "Boxplot", "Histograma", "Dispersão", "Bolhas")
+    ):
         hover_mode = "closest"
     else:
         hover_mode = "x unified"
@@ -5312,8 +5356,14 @@ def construir_figura_plotly(
     )
 
     eh_cartesiano = tipo_principal not in ("Pizza", "Rosca", "Treemap", "Funil", "Radar", "Boxplot", "Histograma")
-    exibir_todos_x_final = bool(cfg.get("mostrar_todos_x", True)) or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
-    exibir_todos_y_horiz = bool(cfg.get("mostrar_todos_x", True)) or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
+    exibir_todos_x_final = (
+        (bool(cfg.get("mostrar_todos_x", True)) and (largura > 0 or qtd_plotada <= 250))
+        or (largura > 0 and qtd_plotada > 0 and largura >= qtd_plotada * 16)
+    )
+    exibir_todos_y_horiz = (
+        (bool(cfg.get("mostrar_todos_x", True)) and qtd_plotada <= 350)
+        or (qtd_plotada > 0 and altura >= qtd_plotada * 16)
+    )
 
     extra_rodape_px = (18 * len(fonte_rodape_linhas) + 20) if fonte_rodape_linhas else 0
     if tipo_principal in ("Pizza", "Rosca"):
@@ -7146,20 +7196,46 @@ def renderizar_estudio_grafico() -> None:
                     else:
                         ent_vals_default = []
                 lbl_ent_ui = col_map.get(ent_col_at, {}).get("label", ent_col_at)
-                ents_sel_top = st.multiselect(
+                if eh_painel_lateral:
+                    c_ent_ms = st.container()
+                    c_ent_tg = st.container()
+                else:
+                    c_ent_ms, c_ent_tg = st.columns([4.1, 0.9], vertical_alignment="bottom")
+                ents_sel_top = c_ent_ms.multiselect(
                     f"🌍 Selecionar {lbl_ent_ui} no gráfico (escolha 1 ou mais para comparar)",
                     options=op_ents,
                     default=ent_vals_default,
-                    placeholder="Todos (sem filtro) — ou escolha países para comparar...",
+                    placeholder=f"Nenhum selecionado — escolha 1 ou mais itens para gerar o gráfico...",
                     key=f"graf_ent_vals_top_{gseq}",
+                )
+                mostrar_todos_ent = c_ent_tg.toggle(
+                    "Todos",
+                    value=bool(cfg.get("entidade_mostrar_todos", False)) and not bool(ents_sel_top),
+                    disabled=bool(ents_sel_top),
+                    help=f"Exibe todos os registros de {lbl_ent_ui} juntos (recomendado usar agrupamento como Média/Soma no Eixo X).",
+                    key=f"graf_ent_todos_top_{gseq}",
                 )
                 cfg["entidade_coluna"] = ent_col_at
                 cfg["entidade_valores"] = list(ents_sel_top)
                 cfg["entidade_valor"] = ents_sel_top[0] if len(ents_sel_top) == 1 else ""
+                cfg["entidade_mostrar_todos"] = bool(mostrar_todos_ent) if not ents_sel_top else False
                 if len(ents_sel_top) >= 2:
                     st.caption(f"🔀 **Modo comparação ativo:** {len(ents_sel_top)} itens selecionados em **{lbl_ent_ui}**. Clique na legenda acima do gráfico para ligar/desligar indicadores.")
 
         def _renderizar_area_grafico() -> None:
+            ent_col_chk = cfg.get("entidade_coluna") or ""
+            ent_vals_chk = cfg.get("entidade_valores") if isinstance(cfg.get("entidade_valores"), list) else ([cfg["entidade_valor"]] if cfg.get("entidade_valor") else [])
+            if (
+                ent_col_chk
+                and ent_col_chk in df_fonte.columns
+                and not ent_vals_chk
+                and not bool(cfg.get("entidade_mostrar_todos", False))
+            ):
+                lbl_chk = col_map.get(ent_col_chk, {}).get("label", ent_col_chk)
+                st.caption(f"📊 **Registros no gráfico:** 0 de {len(est.get('dados') or [])} registros totais da tabela")
+                st.info(f"🌍 Nenhum **{lbl_chk}** selecionado no momento. Escolha **1 ou mais** itens acima para gerar o gráfico (ou ative o botão **Todos** ao lado).")
+                return
+
             fig, avisos, alerta_escala = construir_figura_plotly(df_fonte, est, cfg)
             fig_meta_top = fig.layout.meta if isinstance(fig.layout.meta, dict) else {}
             if fig_meta_top.get("cg_qtd_regs_plotados") is not None:
